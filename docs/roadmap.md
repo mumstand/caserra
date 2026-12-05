@@ -21,9 +21,10 @@ checklist. Each milestone ships something a tester can actually use.
 - Notes and evidence attached to each result.
 - Run summary: what passed, what failed, what is still untested.
 
-## M4 — Automation links
+## M4 — Automation execution in Caserra
 
-- Import Playwright run results and attach them to matching cases.
+- Run Playwright tests directly from Caserra: pick a suite, press run, and watch the results land on the matching cases.
+- Execution happens in Caserra itself, through a local runner first — not by importing a report produced somewhere else.
 - Show manual and automated history for a case in one place.
 - CSV import for test cases from spreadsheets.
 
