@@ -4,9 +4,19 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-// dist/ sits one level below src/ after build; the schema lives next to it.
-const schemaPath = join(here, "..", "migrations", "001_init.sql");
-const srcSchemaPath = join(here, "migrations", "001_init.sql");
+// dist/ sits one level below src/ after build; the migrations live next to it.
+const MIGRATIONS = ["001_init.sql", "002_authoring.sql"];
+
+function migrationPath(name: string): string {
+  const built = join(here, "..", "migrations", name);
+  const src = join(here, "migrations", name);
+  try {
+    readFileSync(built, "utf-8");
+    return built;
+  } catch {
+    return src;
+  }
+}
 
 export function dbPath(): string {
   return process.env.CASERRA_DB || join(process.cwd(), "data", "caserra.db");
@@ -20,13 +30,29 @@ export function getDb(): DatabaseSync {
   mkdirSync(dirname(path), { recursive: true });
   db = new DatabaseSync(path);
   db.exec("PRAGMA foreign_keys = ON");
-  let schema: string;
-  try {
-    schema = readFileSync(schemaPath, "utf-8");
-  } catch {
-    schema = readFileSync(srcSchemaPath, "utf-8");
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS schema_migrations (
+       name TEXT PRIMARY KEY,
+       applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+     )`,
+  );
+  // Databases created by M1 applied 001 without tracking; mark it applied.
+  const hasCases = (
+    db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'test_cases'",
+      )
+      .get() as { n: number }
+  ).n;
+  if (hasCases > 0) {
+    db.prepare("INSERT OR IGNORE INTO schema_migrations (name) VALUES ('001_init.sql')").run();
   }
-  db.exec(schema);
+  for (const name of MIGRATIONS) {
+    const applied = db.prepare("SELECT 1 FROM schema_migrations WHERE name = ?").get(name);
+    if (applied) continue;
+    db.exec(readFileSync(migrationPath(name), "utf-8"));
+    db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run(name);
+  }
   return db;
 }
 

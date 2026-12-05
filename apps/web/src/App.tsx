@@ -229,41 +229,97 @@ function SuiteView({
   const { error, run } = useError();
   const [cases, setCases] = useState<TestCase[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
+  const [suites, setSuites] = useState<Suite[]>([]);
   const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
   const [priority, setPriority] = useState<Priority>("medium");
+  const [preconditions, setPreconditions] = useState("");
+  const [requirementLink, setRequirementLink] = useState("");
   const [stepsText, setStepsText] = useState("");
   const [expected, setExpected] = useState("");
   const [runName, setRunName] = useState("");
+  const [editingId, setEditingId] = useState<number | null>(null);
 
   const load = useCallback(
     () =>
       run(async () => {
         setCases(await api.listCases(suiteId));
         setRuns(await api.listRuns(suiteId));
+        setSuites(await api.listSuites(projectId));
       }),
-    [run, suiteId],
+    [run, suiteId, projectId],
   );
   useEffect(() => {
     void load();
   }, [load]);
 
+  function resetForm() {
+    setTitle("");
+    setDescription("");
+    setPriority("medium");
+    setPreconditions("");
+    setRequirementLink("");
+    setStepsText("");
+    setExpected("");
+    setEditingId(null);
+  }
+
   function submitCase(e: FormEvent) {
     e.preventDefault();
     void run(async () => {
-      await api.createCase(suiteId, {
+      const input = {
         title: title.trim(),
-        description: "",
+        description: description.trim(),
         priority,
-        preconditions: "",
+        preconditions: preconditions.trim(),
+        requirement_link: requirementLink.trim(),
         steps: stepsText.split("\n").map((s) => s.trim()).filter(Boolean),
         expected_result: expected.trim(),
-      });
-      setTitle("");
-      setStepsText("");
-      setExpected("");
+      };
+      if (editingId !== null) {
+        await api.updateCase(editingId, input);
+      } else {
+        await api.createCase(suiteId, input);
+      }
+      resetForm();
       await load();
     });
   }
+
+  function startEdit(c: TestCase) {
+    setEditingId(c.id);
+    setTitle(c.title);
+    setDescription(c.description);
+    setPriority(c.priority);
+    setPreconditions(c.preconditions);
+    setRequirementLink(c.requirement_link);
+    setStepsText(c.steps.join("\n"));
+    setExpected(c.expected_result);
+  }
+
+  function removeCase(c: TestCase) {
+    if (!window.confirm(`Delete test case "${c.title}"?`)) return;
+    void run(async () => {
+      await api.deleteCase(c.id);
+      await load();
+    });
+  }
+
+  function moveCase(c: TestCase, targetSuiteId: number) {
+    void run(async () => {
+      await api.moveCase(c.id, targetSuiteId);
+      await load();
+    });
+  }
+
+  function reorderCase(c: TestCase, direction: "up" | "down") {
+    void run(async () => {
+      await api.reorderCase(c.id, direction);
+      await load();
+    });
+  }
+
+  const otherSuites = suites.filter((s) => s.id !== suiteId);
 
   function startRun(e: FormEvent) {
     e.preventDefault();
@@ -279,28 +335,83 @@ function SuiteView({
       <h2>Test cases</h2>
       {error && <div className="error">{error}</div>}
       {cases.length === 0 && <p className="muted">No test cases in this suite yet.</p>}
-      {cases.map((c) => (
+      {cases.map((c, i) => (
         <div className="card" key={c.id}>
           <h3>
             {c.title}
             <span className="badge">{c.priority}</span>
           </h3>
+          {c.description && <p>{c.description}</p>}
+          {c.requirement_link && (
+            <p>
+              Requirement:{" "}
+              {/^https?:\/\//.test(c.requirement_link) ? (
+                <a href={c.requirement_link} target="_blank" rel="noreferrer">
+                  {c.requirement_link}
+                </a>
+              ) : (
+                c.requirement_link
+              )}
+            </p>
+          )}
           {c.preconditions && <p>Preconditions: {c.preconditions}</p>}
           {c.steps.length > 0 && (
             <ol className="steps">
-              {c.steps.map((s, i) => (
-                <li key={i}>{s}</li>
+              {c.steps.map((s, j) => (
+                <li key={j}>{s}</li>
               ))}
             </ol>
           )}
           {c.expected_result && <p>Expected: {c.expected_result}</p>}
+          <div className="row">
+            <button className="secondary" onClick={() => startEdit(c)}>
+              Edit
+            </button>
+            <button className="secondary" onClick={() => removeCase(c)}>
+              Delete
+            </button>
+            <button
+              className="secondary"
+              onClick={() => reorderCase(c, "up")}
+              disabled={i === 0}
+            >
+              ↑
+            </button>
+            <button
+              className="secondary"
+              onClick={() => reorderCase(c, "down")}
+              disabled={i === cases.length - 1}
+            >
+              ↓
+            </button>
+            {otherSuites.length > 0 && (
+              <select
+                value=""
+                onChange={(e) => {
+                  const target = Number(e.target.value);
+                  if (target) moveCase(c, target);
+                }}
+              >
+                <option value="">Move to…</option>
+                {otherSuites.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </div>
       ))}
-      <h3>New test case</h3>
+      <h3>{editingId !== null ? "Edit test case" : "New test case"}</h3>
       <form onSubmit={submitCase}>
         <label>
           Title
           <input value={title} onChange={(e) => setTitle(e.target.value)} required />
+        </label>
+        <label>
+          Description
+          <input value={description} onChange={(e) => setDescription(e.target.value)} />
         </label>
         <label>
           Priority
@@ -311,6 +422,18 @@ function SuiteView({
           </select>
         </label>
         <label>
+          Preconditions
+          <input value={preconditions} onChange={(e) => setPreconditions(e.target.value)} />
+        </label>
+        <label>
+          Requirement link
+          <input
+            value={requirementLink}
+            onChange={(e) => setRequirementLink(e.target.value)}
+            placeholder="DEMO-101 or https://…"
+          />
+        </label>
+        <label>
           Steps (one per line)
           <textarea rows={4} value={stepsText} onChange={(e) => setStepsText(e.target.value)} />
         </label>
@@ -318,7 +441,12 @@ function SuiteView({
           Expected result
           <input value={expected} onChange={(e) => setExpected(e.target.value)} />
         </label>
-        <button type="submit">Add test case</button>
+        <button type="submit">{editingId !== null ? "Save changes" : "Add test case"}</button>
+        {editingId !== null && (
+          <button type="button" className="secondary" onClick={resetForm}>
+            Cancel
+          </button>
+        )}
       </form>
 
       <h3>Runs</h3>

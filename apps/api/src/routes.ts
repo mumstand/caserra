@@ -16,6 +16,8 @@ interface TestCaseRow {
   preconditions: string;
   steps: string;
   expected_result: string;
+  requirement_link: string;
+  sort_order: number;
   created_at: string;
   updated_at: string;
 }
@@ -140,7 +142,7 @@ export function registerRoutes(app: FastifyInstance): void {
       const suite = db.prepare("SELECT * FROM suites WHERE id = ?").get(Number(req.params.id));
       if (!suite) return notFound(reply, "Suite");
       const rows = db
-        .prepare("SELECT * FROM test_cases WHERE suite_id = ? ORDER BY id")
+        .prepare("SELECT * FROM test_cases WHERE suite_id = ? ORDER BY sort_order, id")
         .all(Number(req.params.id)) as unknown as TestCaseRow[];
       return rows.map(parseSteps);
     },
@@ -160,11 +162,17 @@ export function registerRoutes(app: FastifyInstance): void {
       const steps = Array.isArray(body.steps)
         ? (body.steps as unknown[]).filter((s): s is string => typeof s === "string")
         : [];
+      const maxOrder = (
+        db
+          .prepare("SELECT COALESCE(MAX(sort_order), 0) AS m FROM test_cases WHERE suite_id = ?")
+          .get(Number(req.params.id)) as { m: number }
+      ).m;
       const { lastInsertRowid } = db
         .prepare(
           `INSERT INTO test_cases
-             (suite_id, title, description, priority, preconditions, steps, expected_result)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+             (suite_id, title, description, priority, preconditions, steps, expected_result,
+              requirement_link, sort_order)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           Number(req.params.id),
@@ -174,6 +182,8 @@ export function registerRoutes(app: FastifyInstance): void {
           (body.preconditions as string | undefined) ?? "",
           JSON.stringify(steps),
           (body.expected_result as string | undefined) ?? "",
+          (body.requirement_link as string | undefined) ?? "",
+          maxOrder + 1,
         );
       const row = db
         .prepare("SELECT * FROM test_cases WHERE id = ?")
@@ -216,10 +226,14 @@ export function registerRoutes(app: FastifyInstance): void {
           typeof body.expected_result === "string"
             ? body.expected_result
             : existing.expected_result,
+        requirement_link:
+          typeof body.requirement_link === "string"
+            ? body.requirement_link
+            : existing.requirement_link,
       };
       db.prepare(
         `UPDATE test_cases SET title = ?, description = ?, priority = ?,
-           preconditions = ?, steps = ?, expected_result = ?,
+           preconditions = ?, steps = ?, expected_result = ?, requirement_link = ?,
            updated_at = datetime('now') WHERE id = ?`,
       ).run(
         next.title,
@@ -228,6 +242,7 @@ export function registerRoutes(app: FastifyInstance): void {
         next.preconditions,
         next.steps,
         next.expected_result,
+        next.requirement_link,
         Number(req.params.id),
       );
       const row = db
@@ -244,6 +259,83 @@ export function registerRoutes(app: FastifyInstance): void {
       if (!existing) return notFound(reply, "Test case");
       db.prepare("DELETE FROM test_cases WHERE id = ?").run(Number(req.params.id));
       return reply.code(204).send();
+    },
+  );
+
+  app.post(
+    "/api/cases/:id/move",
+    async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+      const existing = db
+        .prepare("SELECT * FROM test_cases WHERE id = ?")
+        .get(Number(req.params.id)) as TestCaseRow | undefined;
+      if (!existing) return notFound(reply, "Test case");
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (typeof body.suite_id !== "number") {
+        return badRequest(reply, "Field 'suite_id' (number) is required");
+      }
+      const targetSuite = db.prepare("SELECT * FROM suites WHERE id = ?").get(body.suite_id);
+      if (!targetSuite) return notFound(reply, "Suite");
+      if (body.suite_id === existing.suite_id) return parseSteps(existing);
+      const maxOrder = (
+        db
+          .prepare("SELECT COALESCE(MAX(sort_order), 0) AS m FROM test_cases WHERE suite_id = ?")
+          .get(body.suite_id) as { m: number }
+      ).m;
+      db.prepare(
+        "UPDATE test_cases SET suite_id = ?, sort_order = ?, updated_at = datetime('now') WHERE id = ?",
+      ).run(body.suite_id, maxOrder + 1, Number(req.params.id));
+      const row = db
+        .prepare("SELECT * FROM test_cases WHERE id = ?")
+        .get(Number(req.params.id)) as unknown as TestCaseRow;
+      return parseSteps(row);
+    },
+  );
+
+  app.post(
+    "/api/cases/:id/reorder",
+    async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+      const existing = db
+        .prepare("SELECT * FROM test_cases WHERE id = ?")
+        .get(Number(req.params.id)) as TestCaseRow | undefined;
+      if (!existing) return notFound(reply, "Test case");
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (body.direction !== "up" && body.direction !== "down") {
+        return badRequest(reply, "Field 'direction' must be 'up' or 'down'");
+      }
+      const neighbour =
+        body.direction === "up"
+          ? (db
+              .prepare(
+                `SELECT * FROM test_cases WHERE suite_id = ? AND sort_order < ?
+                 ORDER BY sort_order DESC, id DESC LIMIT 1`,
+              )
+              .get(existing.suite_id, existing.sort_order) as TestCaseRow | undefined)
+          : (db
+              .prepare(
+                `SELECT * FROM test_cases WHERE suite_id = ? AND sort_order > ?
+                 ORDER BY sort_order ASC, id ASC LIMIT 1`,
+              )
+              .get(existing.suite_id, existing.sort_order) as TestCaseRow | undefined);
+      if (!neighbour) return parseSteps(existing);
+      try {
+        db.exec("BEGIN");
+        db.prepare("UPDATE test_cases SET sort_order = ? WHERE id = ?").run(
+          neighbour.sort_order,
+          existing.id,
+        );
+        db.prepare("UPDATE test_cases SET sort_order = ? WHERE id = ?").run(
+          existing.sort_order,
+          neighbour.id,
+        );
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+      const row = db
+        .prepare("SELECT * FROM test_cases WHERE id = ?")
+        .get(Number(req.params.id)) as unknown as TestCaseRow;
+      return parseSteps(row);
     },
   );
 

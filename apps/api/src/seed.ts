@@ -12,6 +12,7 @@ const DEMO_CASES = [
       "Click Sign in",
     ],
     expected_result: "The dashboard loads and the user name is shown.",
+    requirement_link: "DEMO-101",
   },
   {
     title: "Login with wrong password shows an error",
@@ -24,6 +25,7 @@ const DEMO_CASES = [
       "Click Sign in",
     ],
     expected_result: "An error message appears and the user stays on the login page.",
+    requirement_link: "DEMO-102",
   },
   {
     title: "Create a new test case",
@@ -37,6 +39,7 @@ const DEMO_CASES = [
       "Save",
     ],
     expected_result: "The case appears in the suite list.",
+    requirement_link: "DEMO-103",
   },
   {
     title: "Run summary counts results",
@@ -49,6 +52,7 @@ const DEMO_CASES = [
       "Open the run",
     ],
     expected_result: "The run shows passed, failed, blocked, and skipped counts.",
+    requirement_link: "DEMO-104",
   },
 ] as const;
 
@@ -78,12 +82,14 @@ function main(): void {
     .run(projectId, "Smoke suite", "Core smoke checks for the demo project.");
 
   const caseIds: number[] = [];
-  for (const c of DEMO_CASES) {
+  for (let i = 0; i < DEMO_CASES.length; i++) {
+    const c = DEMO_CASES[i];
     const { lastInsertRowid } = db
       .prepare(
         `INSERT INTO test_cases
-           (suite_id, title, description, priority, preconditions, steps, expected_result)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+           (suite_id, title, description, priority, preconditions, steps, expected_result,
+            requirement_link, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         suiteId,
@@ -93,6 +99,8 @@ function main(): void {
         c.preconditions,
         JSON.stringify(c.steps),
         c.expected_result,
+        c.requirement_link,
+        i + 1,
       );
     caseIds.push(Number(lastInsertRowid));
   }

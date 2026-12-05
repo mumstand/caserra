@@ -41,8 +41,12 @@ export interface TestCase {
   preconditions: string;
   steps: string[];
   expected_result: string;
+  requirement_link: string;
+  sort_order: number;
   created_at: string;
 }
+
+export type CaseInput = Omit<TestCase, "id" | "suite_id" | "created_at" | "sort_order">;
 
 export interface RunSummary {
   total: number;
@@ -92,10 +96,27 @@ export const api = {
       body: JSON.stringify({ name, description }),
     }),
   listCases: (suiteId: number) => request<TestCase[]>(`/api/suites/${suiteId}/cases`),
-  createCase: (suiteId: number, input: Omit<TestCase, "id" | "suite_id" | "created_at">) =>
+  createCase: (suiteId: number, input: CaseInput) =>
     request<TestCase>(`/api/suites/${suiteId}/cases`, {
       method: "POST",
       body: JSON.stringify(input),
+    }),
+  updateCase: (id: number, input: Partial<CaseInput>) =>
+    request<TestCase>(`/api/cases/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+  deleteCase: (id: number) =>
+    request<void>(`/api/cases/${id}`, { method: "DELETE" }),
+  moveCase: (id: number, suiteId: number) =>
+    request<TestCase>(`/api/cases/${id}/move`, {
+      method: "POST",
+      body: JSON.stringify({ suite_id: suiteId }),
+    }),
+  reorderCase: (id: number, direction: "up" | "down") =>
+    request<TestCase>(`/api/cases/${id}/reorder`, {
+      method: "POST",
+      body: JSON.stringify({ direction }),
     }),
   listRuns: (suiteId: number) => request<Run[]>(`/api/suites/${suiteId}/runs`),
   startRun: (suiteId: number, name: string) =>
