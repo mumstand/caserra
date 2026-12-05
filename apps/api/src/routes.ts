@@ -1,6 +1,16 @@
+import { createReadStream } from "node:fs";
+import { statSync } from "node:fs";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { getDb } from "./db.js";
 import { summarizeResults, type ResultStatus } from "./summary.js";
+import {
+  attachmentPath,
+  attachmentView,
+  MAX_ATTACHMENT_BYTES,
+  removeAttachmentFile,
+  storeAttachment,
+  type AttachmentRow,
+} from "./uploads.js";
 
 const PRIORITIES = ["low", "medium", "high"] as const;
 const RESULT_STATUSES: ResultStatus[] = ["passed", "failed", "blocked", "skipped"];
@@ -257,7 +267,17 @@ export function registerRoutes(app: FastifyInstance): void {
     async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
       const existing = db.prepare("SELECT * FROM test_cases WHERE id = ?").get(Number(req.params.id));
       if (!existing) return notFound(reply, "Test case");
+      // Results and attachment rows cascade in the database; remove the
+      // stored files on disk too so they do not become orphans.
+      const doomed = db
+        .prepare(
+          `SELECT a.stored_name FROM attachments a
+             JOIN results r ON r.id = a.result_id
+            WHERE r.test_case_id = ?`,
+        )
+        .all(Number(req.params.id)) as { stored_name: string }[];
       db.prepare("DELETE FROM test_cases WHERE id = ?").run(Number(req.params.id));
+      for (const d of doomed) removeAttachmentFile(d.stored_name);
       return reply.code(204).send();
     },
   );
@@ -366,11 +386,23 @@ export function registerRoutes(app: FastifyInstance): void {
     if (!run) return notFound(reply, "Run");
     const results = db
       .prepare("SELECT * FROM results WHERE run_id = ? ORDER BY id")
-      .all(Number(req.params.id)) as { status: ResultStatus }[];
+      .all(Number(req.params.id)) as { id: number; status: ResultStatus }[];
+    const counts = db
+      .prepare("SELECT result_id, COUNT(*) AS n FROM attachments GROUP BY result_id")
+      .all() as { result_id: number; n: number }[];
+    const countByResult = new Map(counts.map((c) => [c.result_id, c.n]));
+    const resultsWithCounts = results.map((r) => ({
+      ...r,
+      attachment_count: countByResult.get(r.id) ?? 0,
+    }));
     const totalCases = (
       db.prepare("SELECT COUNT(*) AS n FROM test_cases WHERE suite_id = ?").get(run.suite_id) as { n: number }
     ).n;
-    return { ...run, summary: summarizeResults(results, totalCases), results };
+    return {
+      ...run,
+      summary: summarizeResults(results, totalCases),
+      results: resultsWithCounts,
+    };
   });
 
   app.patch(
@@ -425,6 +457,113 @@ export function registerRoutes(app: FastifyInstance): void {
             .prepare("SELECT * FROM results WHERE run_id = ? AND test_case_id = ?")
             .get(Number(req.params.id), body.test_case_id),
         );
+    },
+  );
+
+  // ---- Evidence attachments ------------------------------------------------
+  // Files (screenshots, logs, text) attached to one result. Metadata lives
+  // in the attachments table; bytes live under the uploads directory and
+  // are never stored in the repo. One file per request, at most 10 MB.
+
+  app.get(
+    "/api/results/:resultId/attachments",
+    async (req: FastifyRequest<{ Params: { resultId: string } }>, reply) => {
+      const result = db.prepare("SELECT * FROM results WHERE id = ?").get(Number(req.params.resultId));
+      if (!result) return notFound(reply, "Result");
+      const rows = db
+        .prepare(
+          `SELECT id, result_id, filename, mime_type, size, created_at
+             FROM attachments WHERE result_id = ? ORDER BY id`,
+        )
+        .all(Number(req.params.resultId)) as unknown as AttachmentRow[];
+      return rows;
+    },
+  );
+
+  app.post(
+    "/api/results/:resultId/attachments",
+    async (req: FastifyRequest<{ Params: { resultId: string } }>, reply) => {
+      const result = db.prepare("SELECT * FROM results WHERE id = ?").get(Number(req.params.resultId));
+      if (!result) return notFound(reply, "Result");
+      if (!req.isMultipart()) {
+        return badRequest(reply, "Expected a multipart upload with one file field");
+      }
+      const files: { filename: string; mimeType: string; data: Buffer }[] = [];
+      try {
+        for await (const part of req.parts()) {
+          if (part.type !== "file") continue;
+          const chunks: Buffer[] = [];
+          for await (const chunk of part.file) chunks.push(chunk as Buffer);
+          if ((part.file as unknown as { truncated?: boolean }).truncated) {
+            return reply.code(413).send({
+              error: `File is larger than the ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB limit`,
+            });
+          }
+          files.push({
+            filename: part.filename,
+            mimeType: part.mimetype || "application/octet-stream",
+            data: Buffer.concat(chunks),
+          });
+        }
+      } catch {
+        return reply.code(413).send({ error: "Upload too large or unreadable" });
+      }
+      if (files.length === 0) return badRequest(reply, "No file was uploaded");
+      if (files.length > 1) return badRequest(reply, "Upload one file at a time");
+      const file = files[0];
+      if (!file.filename || file.filename.trim() === "") {
+        return badRequest(reply, "Uploaded file needs a name");
+      }
+      if (file.data.length === 0) return badRequest(reply, "Uploaded file is empty");
+      if (file.data.length > MAX_ATTACHMENT_BYTES) {
+        return reply.code(413).send({
+          error: `File is larger than the ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB limit`,
+        });
+      }
+      const row = storeAttachment(
+        db,
+        Number(req.params.resultId),
+        file.filename,
+        file.mimeType,
+        file.data,
+      );
+      return reply.code(201).send(attachmentView(row));
+    },
+  );
+
+  app.get(
+    "/api/attachments/:id/download",
+    async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+      const row = db.prepare("SELECT * FROM attachments WHERE id = ?").get(Number(req.params.id)) as
+        | AttachmentRow
+        | undefined;
+      if (!row) return notFound(reply, "Attachment");
+      const path = attachmentPath(row.stored_name);
+      try {
+        if (!statSync(path).isFile()) return notFound(reply, "Attachment file");
+      } catch {
+        return notFound(reply, "Attachment file");
+      }
+      reply.header("Content-Type", row.mime_type);
+      reply.header(
+        "Content-Disposition",
+        `attachment; filename="${encodeURIComponent(row.filename)}"`,
+      );
+      reply.header("Content-Length", row.size);
+      return reply.send(createReadStream(path));
+    },
+  );
+
+  app.delete(
+    "/api/attachments/:id",
+    async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+      const row = db.prepare("SELECT * FROM attachments WHERE id = ?").get(Number(req.params.id)) as
+        | AttachmentRow
+        | undefined;
+      if (!row) return notFound(reply, "Attachment");
+      db.prepare("DELETE FROM attachments WHERE id = ?").run(Number(req.params.id));
+      removeAttachmentFile(row.stored_name);
+      return reply.code(204).send();
     },
   );
 }

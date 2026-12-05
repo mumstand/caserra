@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   api,
+  formatFileSize,
+  type Attachment,
   type Priority,
   type Project,
   type ResultStatus,
@@ -485,6 +487,7 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [cases, setCases] = useState<TestCase[]>([]);
   const [notes, setNotes] = useState<Record<number, string>>({});
+  const [attachments, setAttachments] = useState<Record<number, Attachment[]>>({});
 
   const load = useCallback(
     () =>
@@ -492,6 +495,11 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
         const d = await api.getRun(runId);
         setDetail(d);
         setCases(await api.listCases(d.suite_id));
+        const byResult: Record<number, Attachment[]> = {};
+        for (const r of d.results) {
+          byResult[r.id] = await api.listAttachments(r.id);
+        }
+        setAttachments(byResult);
       }),
     [run, runId],
   );
@@ -506,6 +514,22 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
   function record(caseId: number, status: ResultStatus) {
     void run(async () => {
       await api.recordResult(runId, caseId, status, notes[caseId] ?? "");
+      await load();
+    });
+  }
+
+  function uploadEvidence(resultId: number, file: File | undefined) {
+    if (!file) return;
+    void run(async () => {
+      await api.uploadAttachment(resultId, file);
+      await load();
+    });
+  }
+
+  function removeAttachment(a: Attachment) {
+    if (!window.confirm(`Delete attachment "${a.filename}"?`)) return;
+    void run(async () => {
+      await api.deleteAttachment(a.id);
       await load();
     });
   }
@@ -546,6 +570,41 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
             </h3>
             {c.expected_result && <p>Expected: {c.expected_result}</p>}
             {result?.note && <p>Note: {result.note}</p>}
+            {result && (
+              <div>
+                <p>
+                  Evidence
+                  {result.attachment_count ? ` (${result.attachment_count})` : ""}
+                </p>
+                {(attachments[result.id] ?? []).length === 0 && (
+                  <p className="muted">No attachments yet.</p>
+                )}
+                {(attachments[result.id] ?? []).map((a) => (
+                  <p key={a.id}>
+                    <a href={api.attachmentDownloadUrl(a.id)}>{a.filename}</a>{" "}
+                    <span className="muted">
+                      {formatFileSize(a.size)} · {a.mime_type}
+                    </span>{" "}
+                    <button
+                      className="secondary"
+                      onClick={() => removeAttachment(a)}
+                    >
+                      Delete
+                    </button>
+                  </p>
+                ))}
+                <label>
+                  Attach a file (max 10 MB)
+                  <input
+                    type="file"
+                    onChange={(e) => {
+                      uploadEvidence(result.id, e.target.files?.[0]);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+              </div>
+            )}
             {detail.status !== "completed" && (
               <div className="row">
                 <select

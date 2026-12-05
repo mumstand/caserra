@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // dist/ sits one level below src/ after build; the migrations live next to it.
-const MIGRATIONS = ["001_init.sql", "002_authoring.sql"];
+const MIGRATIONS = ["001_init.sql", "002_authoring.sql", "003_attachments.sql"];
 
 function migrationPath(name: string): string {
   const built = join(here, "..", "migrations", name);

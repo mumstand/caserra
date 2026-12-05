@@ -65,6 +65,16 @@ export interface RunResult {
   test_case_id: number;
   status: ResultStatus;
   note: string;
+  attachment_count?: number;
+}
+
+export interface Attachment {
+  id: number;
+  result_id: number;
+  filename: string;
+  mime_type: string;
+  size: number;
+  created_at: string;
 }
 
 export interface Run {
@@ -79,6 +89,23 @@ export interface Run {
 export interface RunDetail extends Run {
   summary: RunSummary;
   results: RunResult[];
+}
+
+async function upload<T>(path: string, file: File): Promise<T> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`${API_BASE}${path}`, { method: "POST", body: form });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? `Request failed: ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export const api = {
@@ -135,4 +162,12 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ status: "completed" }),
     }),
+  listAttachments: (resultId: number) =>
+    request<Attachment[]>(`/api/results/${resultId}/attachments`),
+  uploadAttachment: (resultId: number, file: File) =>
+    upload<Attachment>(`/api/results/${resultId}/attachments`, file),
+  deleteAttachment: (id: number) =>
+    request<void>(`/api/attachments/${id}`, { method: "DELETE" }),
+  attachmentDownloadUrl: (id: number) =>
+    `${API_BASE}/api/attachments/${id}/download`,
 };
