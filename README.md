@@ -8,8 +8,9 @@ results back to requirements and automation runs. It is built from real QA
 work: test cases that live scattered across Jira tickets, Squash suites, and
 Playwright repos, with no simple tool holding them together.
 
-> Status: early. The repository is new and v0.1 is not released yet.
-> See [docs/roadmap.md](docs/roadmap.md) for what comes first.
+> Status: early. Milestone M1 is done — the skeleton, data model, and seed
+> data work locally. See [docs/roadmap.md](docs/roadmap.md) for what comes
+> next.
 
 ## What it will do
 
@@ -19,12 +20,13 @@ Playwright repos, with no simple tool holding them together.
   with notes and evidence attached to each result.
 - **Track coverage** — see at a glance which cases exist, which ran, and
   what is still untested for a release.
-- **Link automation** — connect execution results to Playwright runs so a
+- **Run automation** — Playwright tests run directly from Caserra
+  through a local runner, and results land on the matching cases, so a
   manual case and its automated twin share one history.
 - **Import and export** — bring in cases from CSV and spreadsheets instead
   of retyping them.
 
-## Tech stack (planned)
+## Tech stack
 
 - TypeScript throughout
 - Web UI: React + Vite
@@ -37,9 +39,28 @@ proves it wrong.
 
 ## Quickstart
 
-There is no runnable app yet. The first milestone is the project skeleton
-and the data model for test cases and runs. Until then, this repo holds the
-vision, the roadmap, and the contribution guide.
+Requires Node.js 22 or later.
+
+```sh
+npm install
+npm run seed     # demo project, smoke suite, 4 test cases, one finished run
+npm run dev:api  # API on http://127.0.0.1:3001
+npm run dev:web  # web UI on http://localhost:5173 (another terminal)
+```
+
+Open http://localhost:5173 and click through the demo project
+("Caserra Demo" → "Smoke suite" → "Smoke run #1").
+
+The API stores its SQLite database at `apps/api/data/caserra.db`.
+Set `CASERRA_DB` to use a different file and `PORT` to change the port.
+Run `npm run build` to build the API and the web app, and
+`npm run test` to run the API unit tests.
+
+## Layout
+
+- `apps/web/` — React + Vite front end (projects, suites, cases, runs)
+- `apps/api/` — Fastify API, SQLite schema in `migrations/`, seed script
+- `docs/roadmap.md` — milestones M1–M5 toward v0.1
 
 ## Contributing
 

@@ -1,0 +1,117 @@
+const API_BASE: string =
+  (import.meta as unknown as { env: Record<string, string | undefined> }).env
+    .VITE_API_URL ?? "";
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    headers: { "Content-Type": "application/json" },
+    ...init,
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? `Request failed: ${res.status}`);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export interface Project {
+  id: number;
+  name: string;
+  description: string;
+  created_at: string;
+}
+
+export interface Suite {
+  id: number;
+  project_id: number;
+  name: string;
+  description: string;
+  created_at: string;
+}
+
+export type Priority = "low" | "medium" | "high";
+
+export interface TestCase {
+  id: number;
+  suite_id: number;
+  title: string;
+  description: string;
+  priority: Priority;
+  preconditions: string;
+  steps: string[];
+  expected_result: string;
+  created_at: string;
+}
+
+export interface RunSummary {
+  total: number;
+  passed: number;
+  failed: number;
+  blocked: number;
+  skipped: number;
+  untested: number;
+}
+
+export type ResultStatus = "passed" | "failed" | "blocked" | "skipped";
+
+export interface RunResult {
+  id: number;
+  run_id: number;
+  test_case_id: number;
+  status: ResultStatus;
+  note: string;
+}
+
+export interface Run {
+  id: number;
+  suite_id: number;
+  name: string;
+  status: "in_progress" | "completed";
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface RunDetail extends Run {
+  summary: RunSummary;
+  results: RunResult[];
+}
+
+export const api = {
+  listProjects: () => request<Project[]>("/api/projects"),
+  createProject: (name: string, description: string) =>
+    request<Project>("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ name, description }),
+    }),
+  getProject: (id: number) => request<Project>(`/api/projects/${id}`),
+  listSuites: (projectId: number) => request<Suite[]>(`/api/projects/${projectId}/suites`),
+  createSuite: (projectId: number, name: string, description: string) =>
+    request<Suite>(`/api/projects/${projectId}/suites`, {
+      method: "POST",
+      body: JSON.stringify({ name, description }),
+    }),
+  listCases: (suiteId: number) => request<TestCase[]>(`/api/suites/${suiteId}/cases`),
+  createCase: (suiteId: number, input: Omit<TestCase, "id" | "suite_id" | "created_at">) =>
+    request<TestCase>(`/api/suites/${suiteId}/cases`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  listRuns: (suiteId: number) => request<Run[]>(`/api/suites/${suiteId}/runs`),
+  startRun: (suiteId: number, name: string) =>
+    request<Run>(`/api/suites/${suiteId}/runs`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  getRun: (runId: number) => request<RunDetail>(`/api/runs/${runId}`),
+  recordResult: (runId: number, test_case_id: number, status: ResultStatus, note: string) =>
+    request<RunResult>(`/api/runs/${runId}/results`, {
+      method: "POST",
+      body: JSON.stringify({ test_case_id, status, note }),
+    }),
+  completeRun: (runId: number) =>
+    request<Run>(`/api/runs/${runId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: "completed" }),
+    }),
+};

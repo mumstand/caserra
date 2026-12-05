@@ -1,0 +1,118 @@
+import { getDb } from "./db.js";
+
+const DEMO_CASES = [
+  {
+    title: "Login with valid credentials",
+    description: "A user signs in with the demo account and reaches the dashboard.",
+    priority: "high",
+    preconditions: "A demo user account exists.",
+    steps: [
+      "Open the login page",
+      "Enter the demo email and password",
+      "Click Sign in",
+    ],
+    expected_result: "The dashboard loads and the user name is shown.",
+  },
+  {
+    title: "Login with wrong password shows an error",
+    description: "A failed sign-in explains itself instead of failing silently.",
+    priority: "high",
+    preconditions: "A demo user account exists.",
+    steps: [
+      "Open the login page",
+      "Enter the demo email and a wrong password",
+      "Click Sign in",
+    ],
+    expected_result: "An error message appears and the user stays on the login page.",
+  },
+  {
+    title: "Create a new test case",
+    description: "A tester adds a case to a suite from the web UI.",
+    priority: "medium",
+    preconditions: "The demo project and its smoke suite exist.",
+    steps: [
+      "Open the suite",
+      "Click New test case",
+      "Fill in the title and one step",
+      "Save",
+    ],
+    expected_result: "The case appears in the suite list.",
+  },
+  {
+    title: "Run summary counts results",
+    description: "A finished run reports how many cases passed, failed, were blocked, or were skipped.",
+    priority: "low",
+    preconditions: "A run exists for the smoke suite.",
+    steps: [
+      "Start a run for the suite",
+      "Record a result for each case",
+      "Open the run",
+    ],
+    expected_result: "The run shows passed, failed, blocked, and skipped counts.",
+  },
+] as const;
+
+const DEMO_RESULTS: { caseIndex: number; status: string; note: string }[] = [
+  { caseIndex: 0, status: "passed", note: "" },
+  { caseIndex: 1, status: "passed", note: "" },
+  { caseIndex: 2, status: "failed", note: "Save button did not respond on first click." },
+  { caseIndex: 3, status: "skipped", note: "Counts were checked by hand instead." },
+];
+
+function main(): void {
+  const db = getDb();
+  const existing = db.prepare("SELECT COUNT(*) AS n FROM projects").get() as { n: number };
+  if (existing.n > 0) {
+    console.log("Database already has projects; skipping seed.");
+    return;
+  }
+
+  const { lastInsertRowid: projectId } = db
+    .prepare("INSERT INTO projects (name, description) VALUES (?, ?)")
+    .run(
+      "Caserra Demo",
+      "Example project that ships with Caserra so you can click through the app on day one.",
+    );
+  const { lastInsertRowid: suiteId } = db
+    .prepare("INSERT INTO suites (project_id, name, description) VALUES (?, ?, ?)")
+    .run(projectId, "Smoke suite", "Core smoke checks for the demo project.");
+
+  const caseIds: number[] = [];
+  for (const c of DEMO_CASES) {
+    const { lastInsertRowid } = db
+      .prepare(
+        `INSERT INTO test_cases
+           (suite_id, title, description, priority, preconditions, steps, expected_result)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        suiteId,
+        c.title,
+        c.description,
+        c.priority,
+        c.preconditions,
+        JSON.stringify(c.steps),
+        c.expected_result,
+      );
+    caseIds.push(Number(lastInsertRowid));
+  }
+
+  const { lastInsertRowid: runId } = db
+    .prepare("INSERT INTO runs (suite_id, name, status, completed_at) VALUES (?, ?, 'completed', datetime('now'))")
+    .run(suiteId, "Smoke run #1");
+  for (const r of DEMO_RESULTS) {
+    db.prepare("INSERT INTO results (run_id, test_case_id, status, note) VALUES (?, ?, ?, ?)").run(
+      runId,
+      caseIds[r.caseIndex],
+      r.status,
+      r.note,
+    );
+  }
+
+  console.log(
+    `Seeded project ${projectId} (Caserra Demo), suite ${suiteId} (Smoke suite), ` +
+      `${caseIds.length} test cases, and run ${runId} (Smoke run #1).`,
+  );
+}
+
+main();
