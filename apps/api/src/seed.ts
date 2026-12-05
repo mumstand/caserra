@@ -13,6 +13,8 @@ const DEMO_CASES = [
     ],
     expected_result: "The dashboard loads and the user name is shown.",
     requirement_link: "DEMO-101",
+    automation_spec: "demo.spec.ts",
+    automation_title: "demo page has the expected title",
   },
   {
     title: "Login with wrong password shows an error",
@@ -26,6 +28,8 @@ const DEMO_CASES = [
     ],
     expected_result: "An error message appears and the user stays on the login page.",
     requirement_link: "DEMO-102",
+    automation_spec: "demo.spec.ts",
+    automation_title: "demo page heading is visible",
   },
   {
     title: "Create a new test case",
@@ -40,6 +44,8 @@ const DEMO_CASES = [
     ],
     expected_result: "The case appears in the suite list.",
     requirement_link: "DEMO-103",
+    automation_spec: "",
+    automation_title: "",
   },
   {
     title: "Run summary counts results",
@@ -53,6 +59,8 @@ const DEMO_CASES = [
     ],
     expected_result: "The run shows passed, failed, blocked, and skipped counts.",
     requirement_link: "DEMO-104",
+    automation_spec: "",
+    automation_title: "",
   },
 ] as const;
 
@@ -88,8 +96,8 @@ function main(): void {
       .prepare(
         `INSERT INTO test_cases
            (suite_id, title, description, priority, preconditions, steps, expected_result,
-            requirement_link, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            requirement_link, automation_spec, automation_title, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         suiteId,
@@ -100,6 +108,8 @@ function main(): void {
         JSON.stringify(c.steps),
         c.expected_result,
         c.requirement_link,
+        c.automation_spec,
+        c.automation_title,
         i + 1,
       );
     caseIds.push(Number(lastInsertRowid));

@@ -42,6 +42,8 @@ export interface TestCase {
   steps: string[];
   expected_result: string;
   requirement_link: string;
+  automation_spec: string;
+  automation_title: string;
   sort_order: number;
   created_at: string;
 }
@@ -84,6 +86,20 @@ export interface Run {
   status: "in_progress" | "completed";
   created_at: string;
   completed_at: string | null;
+}
+
+export interface AutomationRun {
+  id: number;
+  suite_id: number;
+  run_id: number | null;
+  status: "in_progress" | "completed" | "failed";
+  error: string;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface AutomationRunDetail extends AutomationRun {
+  log_tail: string;
 }
 
 export interface RunDetail extends Run {
@@ -164,6 +180,15 @@ export const api = {
     }),
   listAttachments: (resultId: number) =>
     request<Attachment[]>(`/api/results/${resultId}/attachments`),
+  startAutomationRun: (suiteId: number) =>
+    request<{ automation_run_id: number; run_id: number; status: "in_progress" }>(
+      `/api/suites/${suiteId}/automation-run`,
+      { method: "POST" },
+    ),
+  listAutomationRuns: (suiteId: number) =>
+    request<AutomationRun[]>(`/api/suites/${suiteId}/automation-runs`),
+  getAutomationRun: (id: number) =>
+    request<AutomationRunDetail>(`/api/automation-runs/${id}`),
   uploadAttachment: (resultId: number, file: File) =>
     upload<Attachment>(`/api/results/${resultId}/attachments`, file),
   deleteAttachment: (id: number) =>

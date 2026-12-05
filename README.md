@@ -8,9 +8,9 @@ results back to requirements and automation runs. It is built from real QA
 work: test cases that live scattered across Jira tickets, Squash suites, and
 Playwright repos, with no simple tool holding them together.
 
-> Status: early. Milestone M1 is done — the skeleton, data model, and seed
-> data work locally. See [docs/roadmap.md](docs/roadmap.md) for what comes
-> next.
+> Status: early. Milestones M1–M4 are done — the skeleton, case
+> authoring, evidence attachments, and the local Playwright runner work
+> locally. See [docs/roadmap.md](docs/roadmap.md) for what comes next.
 
 ## What it will do
 
@@ -60,6 +60,7 @@ Run `npm run build` to build the API and the web app, and
 
 - `apps/web/` — React + Vite front end (projects, suites, cases, runs)
 - `apps/api/` — Fastify API, SQLite schema in `migrations/`, seed script
+- `apps/automation/` — Playwright specs the local runner executes
 - `docs/roadmap.md` — milestones M1–M5 toward v0.1
 
 ## Contributing

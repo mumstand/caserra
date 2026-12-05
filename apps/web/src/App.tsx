@@ -3,6 +3,7 @@ import {
   api,
   formatFileSize,
   type Attachment,
+  type AutomationRunDetail,
   type Priority,
   type Project,
   type ResultStatus,
@@ -237,10 +238,16 @@ function SuiteView({
   const [priority, setPriority] = useState<Priority>("medium");
   const [preconditions, setPreconditions] = useState("");
   const [requirementLink, setRequirementLink] = useState("");
+  const [automationSpec, setAutomationSpec] = useState("");
+  const [automationTitle, setAutomationTitle] = useState("");
   const [stepsText, setStepsText] = useState("");
   const [expected, setExpected] = useState("");
   const [runName, setRunName] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [automation, setAutomation] = useState<AutomationRunDetail | null>(null);
+  const [automationBusy, setAutomationBusy] = useState(false);
+
+  const linkedCases = cases.filter((c) => c.automation_spec && c.automation_title);
 
   const load = useCallback(
     () =>
@@ -255,12 +262,35 @@ function SuiteView({
     void load();
   }, [load]);
 
+  // Poll the running automation run until it finishes, then open its run.
+  useEffect(() => {
+    if (!automation || automation.status !== "in_progress") return;
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const next = await api.getAutomationRun(automation.id);
+          setAutomation(next);
+          if (next.status !== "in_progress") {
+            setAutomationBusy(false);
+            await load();
+            if (next.status === "completed" && next.run_id) onOpenRun(next.run_id);
+          }
+        } catch {
+          setAutomationBusy(false);
+        }
+      })();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [automation, load, onOpenRun]);
+
   function resetForm() {
     setTitle("");
     setDescription("");
     setPriority("medium");
     setPreconditions("");
     setRequirementLink("");
+    setAutomationSpec("");
+    setAutomationTitle("");
     setStepsText("");
     setExpected("");
     setEditingId(null);
@@ -275,6 +305,8 @@ function SuiteView({
         priority,
         preconditions: preconditions.trim(),
         requirement_link: requirementLink.trim(),
+        automation_spec: automationSpec.trim(),
+        automation_title: automationTitle.trim(),
         steps: stepsText.split("\n").map((s) => s.trim()).filter(Boolean),
         expected_result: expected.trim(),
       };
@@ -295,6 +327,8 @@ function SuiteView({
     setPriority(c.priority);
     setPreconditions(c.preconditions);
     setRequirementLink(c.requirement_link);
+    setAutomationSpec(c.automation_spec);
+    setAutomationTitle(c.automation_title);
     setStepsText(c.steps.join("\n"));
     setExpected(c.expected_result);
   }
@@ -331,6 +365,24 @@ function SuiteView({
     });
   }
 
+  function runAutomation() {
+    void run(async () => {
+      setAutomationBusy(true);
+      setAutomation(null);
+      const created = await api.startAutomationRun(suiteId);
+      setAutomation({
+        id: created.automation_run_id,
+        suite_id: suiteId,
+        run_id: created.run_id,
+        status: "in_progress",
+        error: "",
+        created_at: new Date().toISOString(),
+        finished_at: null,
+        log_tail: "",
+      });
+    });
+  }
+
   return (
     <>
       <p><a href="#" onClick={(e) => { e.preventDefault(); onBack(); }}>← Back to project</a></p>
@@ -354,6 +406,11 @@ function SuiteView({
               ) : (
                 c.requirement_link
               )}
+            </p>
+          )}
+          {c.automation_spec && c.automation_title && (
+            <p>
+              Automation: {c.automation_spec} — {c.automation_title}
             </p>
           )}
           {c.preconditions && <p>Preconditions: {c.preconditions}</p>}
@@ -436,6 +493,22 @@ function SuiteView({
           />
         </label>
         <label>
+          Automation spec
+          <input
+            value={automationSpec}
+            onChange={(e) => setAutomationSpec(e.target.value)}
+            placeholder="demo.spec.ts"
+          />
+        </label>
+        <label>
+          Automation test title
+          <input
+            value={automationTitle}
+            onChange={(e) => setAutomationTitle(e.target.value)}
+            placeholder="demo page has the expected title"
+          />
+        </label>
+        <label>
           Steps (one per line)
           <textarea rows={4} value={stepsText} onChange={(e) => setStepsText(e.target.value)} />
         </label>
@@ -452,6 +525,28 @@ function SuiteView({
       </form>
 
       <h3>Runs</h3>
+      {automation && (
+        <p>
+          Automation {automation.status === "in_progress" ? "running…" : automation.status}
+          {automation.status === "failed" && automation.error
+            ? `: ${automation.error}`
+            : ""}
+        </p>
+      )}
+      <div className="row">
+        <button
+          type="button"
+          onClick={runAutomation}
+          disabled={linkedCases.length === 0 || automationBusy}
+        >
+          {automationBusy ? "Automation running…" : "Run automation"}
+        </button>
+      </div>
+      {linkedCases.length === 0 && (
+        <p className="muted">
+          Link a test case to a Playwright spec and title to enable automation runs.
+        </p>
+      )}
       {runs.length === 0 && <p className="muted">No runs yet.</p>}
       {runs.map((r) => (
         <div className="card" key={r.id}>

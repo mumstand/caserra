@@ -11,6 +11,12 @@ import {
   storeAttachment,
   type AttachmentRow,
 } from "./uploads.js";
+import {
+  getAutomationLogTail,
+  isAutomationRunning,
+  startAutomationRun,
+  type AutomationRunRow,
+} from "./runner.js";
 
 const PRIORITIES = ["low", "medium", "high"] as const;
 const RESULT_STATUSES: ResultStatus[] = ["passed", "failed", "blocked", "skipped"];
@@ -27,6 +33,8 @@ interface TestCaseRow {
   steps: string;
   expected_result: string;
   requirement_link: string;
+  automation_spec: string;
+  automation_title: string;
   sort_order: number;
   created_at: string;
   updated_at: string;
@@ -181,8 +189,8 @@ export function registerRoutes(app: FastifyInstance): void {
         .prepare(
           `INSERT INTO test_cases
              (suite_id, title, description, priority, preconditions, steps, expected_result,
-              requirement_link, sort_order)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              requirement_link, automation_spec, automation_title, sort_order)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           Number(req.params.id),
@@ -193,6 +201,8 @@ export function registerRoutes(app: FastifyInstance): void {
           JSON.stringify(steps),
           (body.expected_result as string | undefined) ?? "",
           (body.requirement_link as string | undefined) ?? "",
+          (body.automation_spec as string | undefined) ?? "",
+          (body.automation_title as string | undefined) ?? "",
           maxOrder + 1,
         );
       const row = db
@@ -240,10 +250,19 @@ export function registerRoutes(app: FastifyInstance): void {
           typeof body.requirement_link === "string"
             ? body.requirement_link
             : existing.requirement_link,
+        automation_spec:
+          typeof body.automation_spec === "string"
+            ? body.automation_spec
+            : existing.automation_spec,
+        automation_title:
+          typeof body.automation_title === "string"
+            ? body.automation_title
+            : existing.automation_title,
       };
       db.prepare(
         `UPDATE test_cases SET title = ?, description = ?, priority = ?,
            preconditions = ?, steps = ?, expected_result = ?, requirement_link = ?,
+           automation_spec = ?, automation_title = ?,
            updated_at = datetime('now') WHERE id = ?`,
       ).run(
         next.title,
@@ -253,6 +272,8 @@ export function registerRoutes(app: FastifyInstance): void {
         next.steps,
         next.expected_result,
         next.requirement_link,
+        next.automation_spec,
+        next.automation_title,
         Number(req.params.id),
       );
       const row = db
@@ -457,6 +478,50 @@ export function registerRoutes(app: FastifyInstance): void {
             .prepare("SELECT * FROM results WHERE run_id = ? AND test_case_id = ?")
             .get(Number(req.params.id), body.test_case_id),
         );
+    },
+  );
+
+  // ---- Automation runs ----------------------------------------------------
+  // Local Playwright runner (milestone M4). POST starts a run and returns
+  // 202 immediately; the runner works in the background and the UI polls
+  // GET /api/automation-runs/:id until it is completed or failed. Only
+  // one automation run at a time; specs live in apps/automation and are
+  // never chosen by the client.
+
+  app.post(
+    "/api/suites/:id/automation-run",
+    async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+      const suite = db.prepare("SELECT * FROM suites WHERE id = ?").get(Number(req.params.id));
+      if (!suite) return notFound(reply, "Suite");
+      if (isAutomationRunning(db)) {
+        return reply.code(409).send({ error: "An automation run is already in progress" });
+      }
+      const { automationRunId, runId } = startAutomationRun(db, Number(req.params.id));
+      return reply
+        .code(202)
+        .send({ automation_run_id: automationRunId, run_id: runId, status: "in_progress" });
+    },
+  );
+
+  app.get(
+    "/api/suites/:id/automation-runs",
+    async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+      const suite = db.prepare("SELECT * FROM suites WHERE id = ?").get(Number(req.params.id));
+      if (!suite) return notFound(reply, "Suite");
+      return db
+        .prepare("SELECT * FROM automation_runs WHERE suite_id = ? ORDER BY id DESC")
+        .all(Number(req.params.id));
+    },
+  );
+
+  app.get(
+    "/api/automation-runs/:id",
+    async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+      const row = db
+        .prepare("SELECT * FROM automation_runs WHERE id = ?")
+        .get(Number(req.params.id)) as AutomationRunRow | undefined;
+      if (!row) return notFound(reply, "Automation run");
+      return { ...row, log_tail: getAutomationLogTail(row.id, 50) };
     },
   );
 

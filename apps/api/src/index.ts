@@ -4,6 +4,7 @@ import multipart from "@fastify/multipart";
 import { getDb } from "./db.js";
 import { registerRoutes } from "./routes.js";
 import { MAX_ATTACHMENT_BYTES } from "./uploads.js";
+import { markStaleAutomationRunsFailed } from "./runner.js";
 
 const app = Fastify({ logger: true });
 
@@ -15,7 +16,8 @@ const port = Number(process.env.PORT ?? 3001);
 const host = process.env.HOST ?? "127.0.0.1";
 
 try {
-  getDb(); // create the SQLite file and apply the schema
+  const db = getDb(); // create the SQLite file and apply the schema
+  markStaleAutomationRunsFailed(db); // a run left in_progress by a restart
   await app.listen({ port, host });
   console.log(`Caserra API listening on http://${host}:${port}`);
 } catch (err) {

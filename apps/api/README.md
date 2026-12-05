@@ -31,6 +31,9 @@ Point `CASERRA_DB` at another path to use a different file, and set
 | GET / POST | `/api/suites/:id/runs` | Runs of a suite / start a run |
 | GET / PATCH | `/api/runs/:id` | One run with its summary; PATCH completes it |
 | POST | `/api/runs/:id/results` | Record (or update) a result for one case in a run |
+| POST | `/api/suites/:id/automation-run` | Start a local Playwright run for a suite (202) |
+| GET | `/api/suites/:id/automation-runs` | Automation runs of a suite |
+| GET | `/api/automation-runs/:id` | One automation run with its log tail |
 | GET | `/api/results/:resultId/attachments` | Evidence attached to one result |
 | POST | `/api/results/:resultId/attachments` | Upload one evidence file to a result |
 | GET | `/api/attachments/:id/download` | Download an evidence file |
@@ -43,6 +46,37 @@ A run's response carries a `summary` with `total`, `passed`, `failed`,
 Recording a result is an upsert keyed by run and test case, so a local
 automation runner (milestone M4) can post results as they arrive without
 creating duplicates.
+
+## Automation runs
+
+Playwright tests run directly from Caserra through a local runner:
+
+- A test case links to its automation with two fields, `automation_spec`
+  (the spec file, e.g. `demo.spec.ts`) and `automation_title` (the test
+  title). Cases with either field empty are skipped by the runner and
+  stay untested in the automation run.
+- `POST /api/suites/:id/automation-run` creates a run named
+  `Automation run <date time>`, spawns `npx playwright test` in
+  `apps/automation`, and returns 202 immediately with the automation-run
+  id and the run id. Poll `GET /api/automation-runs/:id` until the status
+  is `completed` or `failed`.
+- When Playwright finishes, the runner parses the JSON report
+  (`apps/automation/test-results/report.json`) and records each mapped
+  result on the matching case (matched on spec file + test title
+  exactly). The Playwright stdout log is attached as evidence to each
+  failed result (or to the first result if none failed), the JSON report
+  to the first result, and any failure screenshots to their failed
+  result. Unmatched tests and linked cases with no matching test are
+  noted in the log, never recorded as results.
+- Only one automation run at a time: a second start while one is running
+  returns 409.
+
+Limits: local machine only, no sandboxing — only run specs from the repo
+you trust. The browser is installed with `npx playwright install
+chromium` inside `apps/automation`. If Playwright or its browser is
+missing, the run is marked `failed` with a clear error instead of
+crashing the API. The timeout is `CASERRA_AUTOMATION_TIMEOUT_MS`
+(default 10 minutes). Runner logs live under `data/automation-logs/`.
 
 ## Evidence attachments
 
@@ -69,8 +103,9 @@ curl -F "file=@screenshot.png" http://127.0.0.1:3001/api/results/1/attachments
 npm run test -w apps/api
 ```
 
-Unit tests cover the run-summary helper. End-to-end coverage arrives
-with the Playwright suite in a later milestone.
+Unit tests cover the run-summary helper, case authoring, attachments, and
+the automation runner's report parsing and mapping. End-to-end coverage
+arrives with the Playwright suite in a later milestone.
 
 ## Data model
 
@@ -78,4 +113,6 @@ See `migrations/001_init.sql`: `projects`, `suites`, `test_cases`,
 `runs`, `results`. Steps are stored as a JSON array in `test_cases.steps`.
 Migration `002_authoring.sql` adds `requirement_link` and `sort_order` to
 `test_cases`; migration `003_attachments.sql` adds the `attachments` table
-for evidence metadata. Migrations run once, tracked in `schema_migrations`.
+for evidence metadata; migration `004_automation.sql` adds
+`automation_spec` and `automation_title` to `test_cases` plus the
+`automation_runs` table. Migrations run once, tracked in `schema_migrations`.

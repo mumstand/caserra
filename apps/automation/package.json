@@ -1,0 +1,1 @@
+{"description":"Playwright specs Caserra's local runner executes","devDependencies":{"@playwright/test":"^1.65.2"},"name":"@caserra/automation","private":true,"type":"module","version":"0.1.0"}
