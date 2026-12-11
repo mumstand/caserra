@@ -15,7 +15,10 @@ Or from this folder: `npm install && npm run seed && npm run dev`.
 
 The database file lives at `data/caserra.db` (created on first start).
 Point `CASERRA_DB` at another path to use a different file, and set
-`PORT` to listen on another port.
+`PORT` to listen on another port. When a web build exists at
+`apps/web/dist` (or `CASERRA_WEB_DIST`), the API also serves the web UI
+at `/`, so production and Docker runs are one process on one port; in
+development the Vite dev server serves the UI instead.
 
 ## Endpoints
 

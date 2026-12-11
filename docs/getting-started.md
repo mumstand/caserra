@@ -4,7 +4,48 @@ This guide takes a small QA team from a fresh clone to a completed test
 run. It uses the seeded demo first, then builds a small worked example of
 your own.
 
-## Requirements
+## Option A: Docker
+
+The fastest way to try Caserra. The image contains the API, the web UI
+(served by the API on the same port), and Chromium for automation runs,
+and it seeds the demo project on first start.
+
+From a clone of this repository:
+
+```sh
+docker compose up --build
+```
+
+Or pull the prebuilt image CI publishes, no clone needed:
+
+```sh
+docker run --rm -p 127.0.0.1:3001:3001 -v caserra-data:/data \
+  ghcr.io/mumstand/caserra
+```
+
+Open <http://127.0.0.1:3001> and skip to [Tour the demo](#tour-the-demo).
+
+Good to know:
+
+- **Data persists** in the `caserra-data` volume (SQLite database,
+  evidence uploads, automation logs). `docker compose down` keeps it;
+  `docker compose down -v` deletes it.
+- **Empty start:** set `CASERRA_SEED=0` (in `compose.yaml`, or
+  `-e CASERRA_SEED=0` with `docker run`) to skip the demo project.
+- **Loopback only:** the examples publish the port on `127.0.0.1`
+  because Caserra has no authentication yet. Anyone who can reach the
+  port can read and change everything and start automation runs, so
+  think before publishing it more widely.
+- **Your own specs:** mount them over the bundled ones, for example
+  `-v "$PWD/my-specs:/app/apps/automation/specs:ro"`. See
+  [Automation](automation.md).
+- **Backup:** stop the container and copy the volume, or back up the
+  database file and uploads together as described under
+  [Data, backup, and safety](#data-backup-and-safety).
+
+## Option B: from source
+
+### Requirements
 
 - Node.js 22 or later (`node --version`)
 - npm (bundled with Node.js)
@@ -12,7 +53,7 @@ your own.
 - Chromium for Playwright, only if you want automation runs
   (see [Automation](automation.md))
 
-## Install and run
+### Install and run
 
 From the repository root:
 
@@ -160,6 +201,8 @@ The API reads these environment variables:
 | `CASERRA_DB` | `data/caserra.db` under the API working directory (`apps/api/data/caserra.db` via the npm scripts) | SQLite database file |
 | `CASERRA_UPLOADS_DIR` | `data/uploads` under the API working directory | Evidence files on disk |
 | `CASERRA_AUTOMATION_TIMEOUT_MS` | `600000` (10 minutes) | Automation run timeout |
+| `CASERRA_WEB_DIST` | `apps/web/dist` | Built web UI the API serves at `/` when present |
+| `CASERRA_SEED` | `1` in Docker, unset from source | Docker only: `0` skips seeding the demo project |
 
 Example: a throwaway database for trying things out.
 
@@ -175,9 +218,11 @@ npm run build    # API (tsc) and web (tsc + vite build)
 npm run test     # API unit tests (Vitest)
 ```
 
-The web build lands in `apps/web/dist/` and can be served by any static
-file server. If that server is not proxying `/api` to the API, build with
-the API address baked in:
+After `npm run build`, `npm run start:api` serves the web UI itself at
+<http://127.0.0.1:3001> — one process, one port, which is how the
+Docker image runs. The web build in `apps/web/dist/` can also be served
+by any static file server; if that server is not proxying `/api` to the
+API, build with the API address baked in:
 
 ```sh
 VITE_API_URL=http://127.0.0.1:3001 npm run build -w apps/web

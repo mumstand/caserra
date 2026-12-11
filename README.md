@@ -10,8 +10,8 @@ Playwright repos, with no simple tool holding them together.
 
 > Status: early, pre-v0.1. Milestones M1–M4 are done — the skeleton,
 > case authoring, evidence attachments, and the local Playwright runner
-> work locally — and the M5 documentation is in [docs/](docs/README.md).
-> Docker image, release notes, and a public demo are still to come.
+> work locally — and M5 documentation and the Docker image are done.
+> Release notes and a public demo are still to come.
 > See [docs/roadmap.md](docs/roadmap.md). Caserra has no authentication
 > yet; run it locally for one small team.
 
@@ -41,7 +41,24 @@ Playwright repos, with no simple tool holding them together.
 The stack is a starting decision, not a promise. It changes if a milestone
 proves it wrong.
 
-## Quickstart
+## Quickstart with Docker
+
+One command, demo data included, automation included:
+
+```sh
+docker compose up --build
+```
+
+Then open http://127.0.0.1:3001. Data lives in a named volume and
+survives restarts. The port is published on loopback only on purpose:
+Caserra has no authentication yet. CI also publishes a prebuilt image
+to `ghcr.io/mumstand/caserra`, so `docker run --rm -p
+127.0.0.1:3001:3001 -v caserra-data:/data ghcr.io/mumstand/caserra`
+works without a clone. Details and options (empty database, your own
+Playwright specs) are in
+[getting started](docs/getting-started.md#option-a-docker).
+
+## Quickstart from source
 
 Requires Node.js 22 or later.
 
@@ -67,6 +84,7 @@ Run `npm run build` to build the API and the web app, and
 - `apps/web/` — React + Vite front end (projects, suites, cases, runs)
 - `apps/api/` — Fastify API, SQLite schema in `migrations/`, seed script
 - `apps/automation/` — Playwright specs the local runner executes
+- `Dockerfile`, `compose.yaml` — one-command Docker setup
 - `docs/` — [getting started](docs/getting-started.md),
   [automation](docs/automation.md), [API](docs/api.md), and the
   [roadmap](docs/roadmap.md)

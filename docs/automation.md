@@ -121,6 +121,25 @@ polling the first. The timeout is `CASERRA_AUTOMATION_TIMEOUT_MS`
 (default 10 minutes). Runner logs also live on disk under
 `data/automation-logs/` next to the API working directory.
 
+## Automation in Docker
+
+The Docker image includes Chromium, so the demo suite's automation run
+works in the container with no extra setup. To run your own specs,
+mount them over the bundled spec folder and restart the container:
+
+```sh
+docker run --rm -p 127.0.0.1:3001:3001 -v caserra-data:/data \
+  -v "$PWD/my-specs:/app/apps/automation/specs:ro" \
+  ghcr.io/mumstand/caserra
+```
+
+The same rules apply: every spec in the folder executes on each run,
+and results map onto cases by exact spec file name + test title. Specs
+run inside the container, so a spec that tests an app on your host
+machine should address it as `host.docker.internal` (on Linux, add
+`--add-host=host.docker.internal:host-gateway`), not `127.0.0.1` —
+that is the container itself.
+
 ## Safety
 
 An automation run executes code from `apps/automation/specs/` on the

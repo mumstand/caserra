@@ -35,7 +35,8 @@ checklist. Each milestone ships something a tester can actually use.
 - ✅ Documentation with worked examples for a small team:
   [getting started](getting-started.md), [automation](automation.md),
   and [API](api.md).
-- Docker image for a one-command local setup.
+- ✅ Docker image for a one-command local setup (`docker compose up`,
+  plus a CI-published GHCR image).
 - v0.1 release notes and a public demo project.
 
 ## Out of scope for v0.1

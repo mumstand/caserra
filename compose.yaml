@@ -1,0 +1,23 @@
+# One-command local Caserra:  docker compose up --build
+# Then open http://127.0.0.1:3001
+#
+# The port is published on loopback only on purpose: Caserra has no
+# authentication yet, so do not expose it to a network you do not trust.
+# Data (SQLite database, evidence uploads, automation logs) lives in the
+# caserra-data volume and survives `docker compose down`. Add `-v` to
+# that command only when you really want to delete it all.
+services:
+  caserra:
+    build: .
+    image: caserra:local
+    ports:
+      - "127.0.0.1:3001:3001"
+    environment:
+      # Set to "0" for an empty database instead of the demo project.
+      CASERRA_SEED: "1"
+    volumes:
+      - caserra-data:/data
+    restart: unless-stopped
+
+volumes:
+  caserra-data:
