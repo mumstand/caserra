@@ -28,6 +28,8 @@ Point `CASERRA_DB` at another path to use a different file, and set
 | GET | `/api/suites/:id` | One suite |
 | GET / POST | `/api/suites/:id/cases` | Test cases of a suite |
 | GET / PATCH / DELETE | `/api/cases/:id` | One test case |
+| POST | `/api/cases/:id/move` | Move a case to another suite |
+| POST | `/api/cases/:id/reorder` | Reorder a case in its suite (`up` / `down`) |
 | GET / POST | `/api/suites/:id/runs` | Runs of a suite / start a run |
 | GET / PATCH | `/api/runs/:id` | One run with its summary; PATCH completes it |
 | POST | `/api/runs/:id/results` | Record (or update) a result for one case in a run |
@@ -43,9 +45,10 @@ A run's response carries a `summary` with `total`, `passed`, `failed`,
 `blocked`, `skipped`, and `untested` counts, and each result carries an
 `attachment_count`.
 
-Recording a result is an upsert keyed by run and test case, so a local
-automation runner (milestone M4) can post results as they arrive without
-creating duplicates.
+Recording a result is an upsert keyed by run and test case, so the local
+automation runner can post results as they arrive without creating
+duplicates. Worked `curl` examples for the whole flow are in
+[docs/api.md](../../docs/api.md).
 
 ## Automation runs
 

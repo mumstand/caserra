@@ -16,6 +16,23 @@ Caserra is for small QA teams, so small contributions count.
 - Add or update tests for behaviour changes.
 - Do not commit secrets, credentials, or `.env` files.
 
+## Development
+
+Requires Node.js 22 or later. From the repository root:
+
+```sh
+npm install
+npm run seed     # demo data (skips if the database already has a project)
+npm run dev:api  # API on http://127.0.0.1:3001
+npm run dev:web  # web UI on http://localhost:5173 (another terminal)
+npm run test     # API unit tests (Vitest)
+npm run build    # build the API and the web app
+```
+
+Docs live in `docs/`; if you change behaviour, update the worked
+examples there in the same pull request and re-run the commands you
+touched.
+
 ## Code style
 
 - TypeScript throughout; keep functions short and named for what they do.

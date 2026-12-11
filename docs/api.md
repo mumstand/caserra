@@ -1,0 +1,201 @@
+# API
+
+The Caserra API is a small JSON HTTP API (Fastify + SQLite). The web UI
+uses exactly these endpoints, so anything you can do in the UI you can
+script. There is no authentication yet and the API binds to
+`127.0.0.1:3001` by default — keep it local.
+
+Base URL in the examples:
+
+```sh
+BASE=http://127.0.0.1:3001
+curl $BASE/health
+# {"ok":true}
+```
+
+Errors return a JSON body with one field, for example
+`{"error":"Project not found"}` with HTTP 404, or
+`{"error":"Field 'name' is required"}` with HTTP 400. The examples below
+use [`jq`](https://jqlang.org/) to pull ids out of responses; without
+`jq`, copy the `id` values by hand.
+
+## Worked example: project to completed run
+
+This is the API version of the worked example in
+[Getting started](getting-started.md). Start the API first
+(`npm run dev:api`); seeding is not required.
+
+### Create a project and a suite
+
+`name` is required; `description` is optional.
+
+```sh
+PROJECT_ID=$(curl -s -X POST $BASE/api/projects \
+  -H 'content-type: application/json' \
+  -d '{"name":"Acme Shop","description":"Small shop tested by a small QA team."}' \
+  | jq -r .id)
+
+SUITE_ID=$(curl -s -X POST $BASE/api/projects/$PROJECT_ID/suites \
+  -H 'content-type: application/json' \
+  -d '{"name":"Checkout regression","description":"Run before each release."}' \
+  | jq -r .id)
+
+echo "project $PROJECT_ID, suite $SUITE_ID"
+```
+
+### Add test cases
+
+Only `title` is required. `priority` is `low`, `medium` (the default),
+or `high`; `steps` is an array of strings; `requirement_link` is free
+text (a ticket key or a URL). Leave `automation_spec` and
+`automation_title` empty for a manual-only case — see
+[Automation](automation.md) for the linked pair.
+
+```sh
+CASE_ID=$(curl -s -X POST $BASE/api/suites/$SUITE_ID/cases \
+  -H 'content-type: application/json' \
+  -d '{
+    "title": "Guest checkout with a valid card",
+    "description": "A guest buys one item without creating an account.",
+    "priority": "high",
+    "preconditions": "A product is in stock; guest checkout is enabled.",
+    "steps": [
+      "Open the product page",
+      "Add it to the cart",
+      "Check out as guest",
+      "Pay with a valid test card"
+    ],
+    "expected_result": "The order confirmation page shows an order number.",
+    "requirement_link": "SHOP-214"
+  }' | jq -r .id)
+
+curl -s $BASE/api/suites/$SUITE_ID/cases | jq '.[].title'
+```
+
+Edit a case with `PATCH /api/cases/:id` (send only the fields to
+change), reorder it inside its suite with
+`POST /api/cases/:id/reorder` and `{"direction":"up"}` or `"down"`, move
+it to another suite with `POST /api/cases/:id/move` and
+`{"suite_id": <id>}`, and delete it with `DELETE /api/cases/:id`
+(HTTP 204; its results and evidence files go with it).
+
+### Start a run and record results
+
+```sh
+RUN_ID=$(curl -s -X POST $BASE/api/suites/$SUITE_ID/runs \
+  -H 'content-type: application/json' \
+  -d '{"name":"Release 1.4 regression"}' | jq -r .id)
+```
+
+The run name is optional; without one the API names it `Run <date>`.
+Record one result per case. `status` is `passed`, `failed`, `blocked`,
+or `skipped`, and the case must belong to the run's suite:
+
+```sh
+RESULT_ID=$(curl -s -X POST $BASE/api/runs/$RUN_ID/results \
+  -H 'content-type: application/json' \
+  -d "{\"test_case_id\": $CASE_ID, \"status\": \"failed\",
+       \"note\": \"Confirmation page showed no order number on build 1.4.2.\"}" \
+  | jq -r .id)
+```
+
+Recording is an upsert keyed by run and case: posting again for the same
+pair replaces the status and note instead of duplicating the result.
+That is also how the automation runner writes its results.
+
+### Attach evidence
+
+One file per request, non-empty, at most 10 MB (larger files return
+HTTP 413). The file is stored on disk under a server-generated name; the
+response carries metadata only.
+
+```sh
+echo "Order confirmation screenshot placeholder" > /tmp/caserra-evidence.txt
+
+curl -s -X POST -F "file=@/tmp/caserra-evidence.txt" \
+  $BASE/api/results/$RESULT_ID/attachments | jq .
+
+curl -s $BASE/api/results/$RESULT_ID/attachments | jq '.[].filename'
+# "caserra-evidence.txt"
+```
+
+Download with `GET /api/attachments/:id/download` and delete with
+`DELETE /api/attachments/:id` (HTTP 204, removes the row and the file).
+
+### Read the summary and complete the run
+
+```sh
+curl -s $BASE/api/runs/$RUN_ID | jq .summary
+# {"total":1,"passed":0,"failed":1,"blocked":0,"skipped":0,"untested":0}
+```
+
+`GET /api/runs/:id` returns the run, its `summary` (total cases in the
+suite, and passed / failed / blocked / skipped / untested counts), and
+its `results`, each with an `attachment_count`.
+
+Complete the run when you are done recording:
+
+```sh
+curl -s -X PATCH $BASE/api/runs/$RUN_ID \
+  -H 'content-type: application/json' \
+  -d '{"status":"completed"}' | jq '{id, name, status, completed_at}'
+```
+
+`completed` is the only status this endpoint accepts. Note the API does
+not lock a completed run against further result posts — the UI hides
+the controls, but scripts should treat a completed run as the record
+and start a new run for a retest.
+
+## Automation runs
+
+Start a local Playwright run for a suite (the demo suite from
+`npm run seed` is suite `1` in a fresh database):
+
+```sh
+curl -s -X POST $BASE/api/suites/1/automation-run | jq .
+# {"automation_run_id":1,"run_id":3,"status":"in_progress"}  (ids depend on your database)
+```
+
+The response is HTTP 202: the run executes in the background. Poll the
+automation run until its status is `completed` or `failed`:
+
+```sh
+curl -s $BASE/api/automation-runs/1 | jq '{status, error, log_tail}'
+```
+
+The response includes the last 50 log lines as `log_tail`. When it
+completes, read the results like any other run:
+`GET /api/runs/<run_id>`. Only one automation run runs at a time;
+starting a second returns HTTP 409 with
+`{"error":"An automation run is already in progress"}`.
+`GET /api/suites/:id/automation-runs` lists a suite's automation runs,
+newest first. [Automation](automation.md) covers linking cases, what
+gets recorded, and troubleshooting.
+
+## Endpoint reference
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/health` | Liveness check: `{"ok":true}` |
+| GET / POST | `/api/projects` | List / create projects (`name` required) |
+| GET | `/api/projects/:id` | One project |
+| GET / POST | `/api/projects/:id/suites` | Suites of a project / create one (`name` required) |
+| GET | `/api/suites/:id` | One suite |
+| GET / POST | `/api/suites/:id/cases` | Cases of a suite, in order / create one (`title` required) |
+| GET / PATCH / DELETE | `/api/cases/:id` | One test case |
+| POST | `/api/cases/:id/move` | Move a case: `{"suite_id": <id>}` |
+| POST | `/api/cases/:id/reorder` | Reorder in suite: `{"direction":"up"\|"down"}` |
+| GET / POST | `/api/suites/:id/runs` | Runs of a suite, newest first / start a run |
+| GET / PATCH | `/api/runs/:id` | One run with summary and results / complete it |
+| POST | `/api/runs/:id/results` | Record or update a result (upsert) |
+| POST | `/api/suites/:id/automation-run` | Start a local Playwright run (202; 409 if one is running) |
+| GET | `/api/suites/:id/automation-runs` | Automation runs of a suite, newest first |
+| GET | `/api/automation-runs/:id` | One automation run with `log_tail` |
+| GET / POST | `/api/results/:resultId/attachments` | Evidence of one result / upload one file (max 10 MB) |
+| GET | `/api/attachments/:id/download` | Download an evidence file |
+| DELETE | `/api/attachments/:id` | Delete an evidence file and its metadata |
+
+Creations return HTTP 201 with the created row (automation runs return
+202, deletes 204). Timestamps are SQLite `datetime('now')` strings in
+UTC. A test case's `steps` is returned as a JSON array of strings, even
+though it is stored as JSON text.

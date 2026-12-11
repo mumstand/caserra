@@ -8,11 +8,14 @@ results back to requirements and automation runs. It is built from real QA
 work: test cases that live scattered across Jira tickets, Squash suites, and
 Playwright repos, with no simple tool holding them together.
 
-> Status: early. Milestones M1–M4 are done — the skeleton, case
-> authoring, evidence attachments, and the local Playwright runner work
-> locally. See [docs/roadmap.md](docs/roadmap.md) for what comes next.
+> Status: early, pre-v0.1. Milestones M1–M4 are done — the skeleton,
+> case authoring, evidence attachments, and the local Playwright runner
+> work locally — and the M5 documentation is in [docs/](docs/README.md).
+> Docker image, release notes, and a public demo are still to come.
+> See [docs/roadmap.md](docs/roadmap.md). Caserra has no authentication
+> yet; run it locally for one small team.
 
-## What it will do
+## What it does
 
 - **Author test cases** — steps, expected results, priority, and
   preconditions, organised by suite and linked to a requirement or story.
@@ -21,10 +24,11 @@ Playwright repos, with no simple tool holding them together.
 - **Track coverage** — see at a glance which cases exist, which ran, and
   what is still untested for a release.
 - **Run automation** — Playwright tests run directly from Caserra
-  through a local runner, and results land on the matching cases, so a
-  manual case and its automated twin share one history.
-- **Import and export** — bring in cases from CSV and spreadsheets instead
-  of retyping them.
+  through a local runner, and results land on the matching cases in a
+  normal run, alongside your manual runs.
+- **Script it** — the web UI is a thin client over a small JSON API, so
+  creating cases, recording results, and starting automation runs can
+  all be scripted with `curl`.
 
 ## Tech stack
 
@@ -49,7 +53,9 @@ npm run dev:web  # web UI on http://localhost:5173 (another terminal)
 ```
 
 Open http://localhost:5173 and click through the demo project
-("Caserra Demo" → "Smoke suite" → "Smoke run #1").
+("Caserra Demo" → "Smoke suite" → "Smoke run #1"). The
+[getting started guide](docs/getting-started.md) walks through the demo
+and then a worked example of your own suite, run, and evidence.
 
 The API stores its SQLite database at `apps/api/data/caserra.db`.
 Set `CASERRA_DB` to use a different file and `PORT` to change the port.
@@ -61,7 +67,9 @@ Run `npm run build` to build the API and the web app, and
 - `apps/web/` — React + Vite front end (projects, suites, cases, runs)
 - `apps/api/` — Fastify API, SQLite schema in `migrations/`, seed script
 - `apps/automation/` — Playwright specs the local runner executes
-- `docs/roadmap.md` — milestones M1–M5 toward v0.1
+- `docs/` — [getting started](docs/getting-started.md),
+  [automation](docs/automation.md), [API](docs/api.md), and the
+  [roadmap](docs/roadmap.md)
 
 ## Contributing
 
