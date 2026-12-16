@@ -17,6 +17,12 @@ import {
   startAutomationRun,
   type AutomationRunRow,
 } from "./runner.js";
+import {
+  createRunWithSnapshot,
+  listRunCases,
+  parseRunCaseSteps,
+  runHasCase,
+} from "./runCases.js";
 
 const PRIORITIES = ["low", "medium", "high"] as const;
 const RESULT_STATUSES: ResultStatus[] = ["passed", "failed", "blocked", "skipped"];
@@ -36,9 +42,15 @@ interface TestCaseRow {
   automation_spec: string;
   automation_title: string;
   sort_order: number;
+  version: number;
+  archived_at: string | null;
   created_at: string;
   updated_at: string;
 }
+
+// Archived (soft-deleted) cases stay in the database so past runs keep
+// their results and evidence, but the API treats them as gone.
+const ACTIVE_CASE_BY_ID = "SELECT * FROM test_cases WHERE id = ? AND archived_at IS NULL";
 
 function parseSteps(row: TestCaseRow) {
   let steps: string[] = [];
@@ -160,7 +172,9 @@ export function registerRoutes(app: FastifyInstance): void {
       const suite = db.prepare("SELECT * FROM suites WHERE id = ?").get(Number(req.params.id));
       if (!suite) return notFound(reply, "Suite");
       const rows = db
-        .prepare("SELECT * FROM test_cases WHERE suite_id = ? ORDER BY sort_order, id")
+        .prepare(
+          "SELECT * FROM test_cases WHERE suite_id = ? AND archived_at IS NULL ORDER BY sort_order, id",
+        )
         .all(Number(req.params.id)) as unknown as TestCaseRow[];
       return rows.map(parseSteps);
     },
@@ -214,7 +228,7 @@ export function registerRoutes(app: FastifyInstance): void {
 
   app.get("/api/cases/:id", async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
     const row = db
-      .prepare("SELECT * FROM test_cases WHERE id = ?")
+      .prepare(ACTIVE_CASE_BY_ID)
       .get(Number(req.params.id)) as TestCaseRow | undefined;
     if (!row) return notFound(reply, "Test case");
     return parseSteps(row);
@@ -224,7 +238,7 @@ export function registerRoutes(app: FastifyInstance): void {
     "/api/cases/:id",
     async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
       const existing = db
-        .prepare("SELECT * FROM test_cases WHERE id = ?")
+        .prepare(ACTIVE_CASE_BY_ID)
         .get(Number(req.params.id)) as TestCaseRow | undefined;
       if (!existing) return notFound(reply, "Test case");
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -263,7 +277,7 @@ export function registerRoutes(app: FastifyInstance): void {
         `UPDATE test_cases SET title = ?, description = ?, priority = ?,
            preconditions = ?, steps = ?, expected_result = ?, requirement_link = ?,
            automation_spec = ?, automation_title = ?,
-           updated_at = datetime('now') WHERE id = ?`,
+           version = version + 1, updated_at = datetime('now') WHERE id = ?`,
       ).run(
         next.title,
         next.description,
@@ -286,19 +300,14 @@ export function registerRoutes(app: FastifyInstance): void {
   app.delete(
     "/api/cases/:id",
     async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
-      const existing = db.prepare("SELECT * FROM test_cases WHERE id = ?").get(Number(req.params.id));
+      const existing = db.prepare(ACTIVE_CASE_BY_ID).get(Number(req.params.id));
       if (!existing) return notFound(reply, "Test case");
-      // Results and attachment rows cascade in the database; remove the
-      // stored files on disk too so they do not become orphans.
-      const doomed = db
-        .prepare(
-          `SELECT a.stored_name FROM attachments a
-             JOIN results r ON r.id = a.result_id
-            WHERE r.test_case_id = ?`,
-        )
-        .all(Number(req.params.id)) as { stored_name: string }[];
-      db.prepare("DELETE FROM test_cases WHERE id = ?").run(Number(req.params.id));
-      for (const d of doomed) removeAttachmentFile(d.stored_name);
+      // Archive instead of deleting: the case disappears from its suite and
+      // from new runs, while past runs keep their copy of it, its results
+      // and its evidence files.
+      db.prepare(
+        "UPDATE test_cases SET archived_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+      ).run(Number(req.params.id));
       return reply.code(204).send();
     },
   );
@@ -307,7 +316,7 @@ export function registerRoutes(app: FastifyInstance): void {
     "/api/cases/:id/move",
     async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
       const existing = db
-        .prepare("SELECT * FROM test_cases WHERE id = ?")
+        .prepare(ACTIVE_CASE_BY_ID)
         .get(Number(req.params.id)) as TestCaseRow | undefined;
       if (!existing) return notFound(reply, "Test case");
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -336,7 +345,7 @@ export function registerRoutes(app: FastifyInstance): void {
     "/api/cases/:id/reorder",
     async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
       const existing = db
-        .prepare("SELECT * FROM test_cases WHERE id = ?")
+        .prepare(ACTIVE_CASE_BY_ID)
         .get(Number(req.params.id)) as TestCaseRow | undefined;
       if (!existing) return notFound(reply, "Test case");
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -347,13 +356,13 @@ export function registerRoutes(app: FastifyInstance): void {
         body.direction === "up"
           ? (db
               .prepare(
-                `SELECT * FROM test_cases WHERE suite_id = ? AND sort_order < ?
+                `SELECT * FROM test_cases WHERE suite_id = ? AND sort_order < ? AND archived_at IS NULL
                  ORDER BY sort_order DESC, id DESC LIMIT 1`,
               )
               .get(existing.suite_id, existing.sort_order) as TestCaseRow | undefined)
           : (db
               .prepare(
-                `SELECT * FROM test_cases WHERE suite_id = ? AND sort_order > ?
+                `SELECT * FROM test_cases WHERE suite_id = ? AND sort_order > ? AND archived_at IS NULL
                  ORDER BY sort_order ASC, id ASC LIMIT 1`,
               )
               .get(existing.suite_id, existing.sort_order) as TestCaseRow | undefined);
@@ -391,12 +400,8 @@ export function registerRoutes(app: FastifyInstance): void {
         typeof body.name === "string" && body.name.trim() !== ""
           ? body.name
           : `Run ${new Date().toISOString().slice(0, 10)}`;
-      const { lastInsertRowid } = db
-        .prepare("INSERT INTO runs (suite_id, name) VALUES (?, ?)")
-        .run(Number(req.params.id), name);
-      return reply
-        .code(201)
-        .send(db.prepare("SELECT * FROM runs WHERE id = ?").get(lastInsertRowid));
+      const runId = createRunWithSnapshot(db, Number(req.params.id), name);
+      return reply.code(201).send(db.prepare("SELECT * FROM runs WHERE id = ?").get(runId));
     },
   );
 
@@ -416,12 +421,12 @@ export function registerRoutes(app: FastifyInstance): void {
       ...r,
       attachment_count: countByResult.get(r.id) ?? 0,
     }));
-    const totalCases = (
-      db.prepare("SELECT COUNT(*) AS n FROM test_cases WHERE suite_id = ?").get(run.suite_id) as { n: number }
-    ).n;
+    // The run's own copy of its cases, as they were when it started.
+    const cases = listRunCases(db, run.id).map(parseRunCaseSteps);
     return {
       ...run,
-      summary: summarizeResults(results, totalCases),
+      summary: summarizeResults(results, cases.length),
+      cases,
       results: resultsWithCounts,
     };
   });
@@ -456,21 +461,33 @@ export function registerRoutes(app: FastifyInstance): void {
           "Fields 'test_case_id' (number) and 'status' (passed, failed, blocked, skipped) are required",
         );
       }
-      const testCase = db
-        .prepare("SELECT * FROM test_cases WHERE id = ? AND suite_id = ?")
-        .get(body.test_case_id, run.suite_id);
-      if (!testCase) return badRequest(reply, "Test case does not belong to this run's suite");
-      db.prepare(
-        `INSERT INTO results (run_id, test_case_id, status, note)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT (run_id, test_case_id)
-         DO UPDATE SET status = excluded.status, note = excluded.note`,
-      ).run(
-        Number(req.params.id),
-        body.test_case_id,
-        body.status as string,
-        (body.note as string | undefined) ?? "",
-      );
+      if (!runHasCase(db, run.id, body.test_case_id)) {
+        return badRequest(
+          reply,
+          "Test case is not part of this run (only cases in the suite when the run started are)",
+        );
+      }
+      if (body.note !== undefined && typeof body.note !== "string") {
+        return badRequest(reply, "Field 'note' must be a string when it is sent");
+      }
+      // A note is only written when the request sends one: changing the
+      // status alone keeps the note already on the result (for example the
+      // error message an automation run recorded).
+      if (typeof body.note === "string") {
+        db.prepare(
+          `INSERT INTO results (run_id, test_case_id, status, note)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT (run_id, test_case_id)
+           DO UPDATE SET status = excluded.status, note = excluded.note`,
+        ).run(Number(req.params.id), body.test_case_id, body.status as string, body.note);
+      } else {
+        db.prepare(
+          `INSERT INTO results (run_id, test_case_id, status)
+           VALUES (?, ?, ?)
+           ON CONFLICT (run_id, test_case_id)
+           DO UPDATE SET status = excluded.status`,
+        ).run(Number(req.params.id), body.test_case_id, body.status as string);
+      }
       return reply
         .code(201)
         .send(

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   api,
   formatFileSize,
@@ -8,6 +8,7 @@ import {
   type Project,
   type ResultStatus,
   type Run,
+  type RunCase,
   type RunDetail,
   type Suite,
   type TestCase,
@@ -580,8 +581,13 @@ function SuiteView({
 function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
   const { error, run } = useError();
   const [detail, setDetail] = useState<RunDetail | null>(null);
-  const [cases, setCases] = useState<TestCase[]>([]);
+  // The note box per case. `dirty` marks boxes the tester has typed in
+  // since the last save, so a reload never overwrites unsaved typing and
+  // a status change never wipes a saved note.
   const [notes, setNotes] = useState<Record<number, string>>({});
+  const [dirty, setDirty] = useState<Record<number, boolean>>({});
+  // Read by load() without re-creating it on every keystroke.
+  const dirtyRef = useRef<Record<number, boolean>>({});
   const [attachments, setAttachments] = useState<Record<number, Attachment[]>>({});
 
   const load = useCallback(
@@ -589,7 +595,13 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
       run(async () => {
         const d = await api.getRun(runId);
         setDetail(d);
-        setCases(await api.listCases(d.suite_id));
+        setNotes((prev) => {
+          const next: Record<number, string> = { ...prev };
+          for (const r of d.results) {
+            if (!dirtyRef.current[r.test_case_id]) next[r.test_case_id] = r.note;
+          }
+          return next;
+        });
         const byResult: Record<number, Attachment[]> = {};
         for (const r of d.results) {
           byResult[r.id] = await api.listAttachments(r.id);
@@ -602,13 +614,49 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
     void load();
   }, [load]);
 
+  const noteFor = (caseId: number) => notes[caseId] ?? "";
+
   function resultFor(caseId: number) {
     return detail?.results.find((r) => r.test_case_id === caseId);
   }
 
+  function setDirtyFlags(next: Record<number, boolean>) {
+    dirtyRef.current = next;
+    setDirty(next);
+  }
+
+  function editNote(caseId: number, value: string) {
+    setNotes((prev) => ({ ...prev, [caseId]: value }));
+    setDirtyFlags({ ...dirtyRef.current, [caseId]: true });
+  }
+
+  function clearDirty(caseId: number) {
+    const next = { ...dirtyRef.current };
+    delete next[caseId];
+    setDirtyFlags(next);
+  }
+
   function record(caseId: number, status: ResultStatus) {
     void run(async () => {
-      await api.recordResult(runId, caseId, status, notes[caseId] ?? "");
+      // Send the note only when the tester typed one; otherwise the saved
+      // note (for example an automation error message) stays as it is.
+      await api.recordResult(
+        runId,
+        caseId,
+        status,
+        dirtyRef.current[caseId] ? noteFor(caseId) : undefined,
+      );
+      clearDirty(caseId);
+      await load();
+    });
+  }
+
+  function saveNote(c: RunCase) {
+    const result = resultFor(c.test_case_id);
+    if (!result) return;
+    void run(async () => {
+      await api.recordResult(runId, c.test_case_id, result.status, noteFor(c.test_case_id));
+      clearDirty(c.test_case_id);
       await load();
     });
   }
@@ -655,8 +703,9 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
         <span>Skipped: {summary.skipped}</span>
         <span>Untested: {summary.untested}</span>
       </div>
-      {cases.map((c) => {
-        const result = resultFor(c.id);
+      {detail.cases.map((c) => {
+        const result = resultFor(c.test_case_id);
+        const caseId = c.test_case_id;
         return (
           <div className="card" key={c.id}>
             <h3>
@@ -705,7 +754,7 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
                 <select
                   value={result?.status ?? ""}
                   onChange={(e) => {
-                    if (e.target.value) record(c.id, e.target.value as ResultStatus);
+                    if (e.target.value) record(caseId, e.target.value as ResultStatus);
                   }}
                 >
                   <option value="">Record result…</option>
@@ -717,9 +766,27 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
                 </select>
                 <input
                   placeholder="Note (optional)"
-                  value={notes[c.id] ?? ""}
-                  onChange={(e) => setNotes({ ...notes, [c.id]: e.target.value })}
+                  aria-label={`Note for ${c.title}`}
+                  value={noteFor(caseId)}
+                  onChange={(e) => editNote(caseId, e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && result && dirty[caseId]) saveNote(c);
+                  }}
                 />
+                {result ? (
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => saveNote(c)}
+                    disabled={!dirty[caseId]}
+                  >
+                    Save note
+                  </button>
+                ) : (
+                  dirty[caseId] && (
+                    <span className="muted">Saved with the status you pick</span>
+                  )
+                )}
               </div>
             )}
           </div>

@@ -121,4 +121,9 @@ Migration `002_authoring.sql` adds `requirement_link` and `sort_order` to
 `test_cases`; migration `003_attachments.sql` adds the `attachments` table
 for evidence metadata; migration `004_automation.sql` adds
 `automation_spec` and `automation_title` to `test_cases` plus the
-`automation_runs` table. Migrations run once, tracked in `schema_migrations`.
+`automation_runs` table. Migration `005_run_snapshots.sql` adds
+`archived_at` and `version` to `test_cases`, the `run_cases` table (each
+run's copy of its cases, taken when the run is created), and rebuilds
+`results` so deleting a case row no longer cascades into past runs.
+Deleting a case through the API archives it. Migrations run once, each
+in its own transaction, tracked in `schema_migrations`.

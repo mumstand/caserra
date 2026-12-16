@@ -5,7 +5,13 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // dist/ sits one level below src/ after build; the migrations live next to it.
-const MIGRATIONS = ["001_init.sql", "002_authoring.sql", "003_attachments.sql", "004_automation.sql"];
+const MIGRATIONS = [
+  "001_init.sql",
+  "002_authoring.sql",
+  "003_attachments.sql",
+  "004_automation.sql",
+  "005_run_snapshots.sql",
+];
 
 function migrationPath(name: string): string {
   const built = join(here, "..", "migrations", name);
@@ -23,6 +29,36 @@ export function dbPath(): string {
 }
 
 let db: DatabaseSync | null = null;
+
+/**
+ * Apply one migration and record it atomically. Foreign key enforcement
+ * is off while it runs (SQLite ignores that pragma inside a transaction,
+ * so it is set first), which lets a migration rebuild a table without
+ * cascading deletes; the result is checked before committing.
+ */
+function applyMigration(conn: DatabaseSync, name: string): void {
+  conn.exec("PRAGMA foreign_keys = OFF");
+  try {
+    conn.exec("BEGIN");
+    try {
+      conn.exec(readFileSync(migrationPath(name), "utf-8"));
+      const broken = conn.prepare("PRAGMA foreign_key_check").all();
+      if (broken.length > 0) {
+        throw new Error(
+          `Migration ${name} left ${broken.length} broken foreign key reference(s); ` +
+            "nothing was changed.",
+        );
+      }
+      conn.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run(name);
+      conn.exec("COMMIT");
+    } catch (err) {
+      conn.exec("ROLLBACK");
+      throw err;
+    }
+  } finally {
+    conn.exec("PRAGMA foreign_keys = ON");
+  }
+}
 
 export function getDb(): DatabaseSync {
   if (db) return db;
@@ -50,8 +86,7 @@ export function getDb(): DatabaseSync {
   for (const name of MIGRATIONS) {
     const applied = db.prepare("SELECT 1 FROM schema_migrations WHERE name = ?").get(name);
     if (applied) continue;
-    db.exec(readFileSync(migrationPath(name), "utf-8"));
-    db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run(name);
+    applyMigration(db, name);
   }
   return db;
 }
