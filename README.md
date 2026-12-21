@@ -86,8 +86,8 @@ Run `npm run build` to build the API and the web app, and
 - `apps/automation/` — Playwright specs the local runner executes
 - `Dockerfile`, `compose.yaml` — one-command Docker setup
 - `docs/` — [getting started](docs/getting-started.md),
-  [automation](docs/automation.md), [API](docs/api.md), and the
-  [roadmap](docs/roadmap.md)
+  [automation](docs/automation.md), [API](docs/api.md), the
+  [roadmap](docs/roadmap.md), and the [PRD](docs/prd.md)
 
 ## Contributing
 

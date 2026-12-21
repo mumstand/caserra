@@ -10,6 +10,9 @@ Playwright tests from the same suite.
   from Caserra, and read the results and evidence.
 - [API](api.md) — the HTTP API with copy-paste `curl` examples.
 - [Roadmap](roadmap.md) — milestones toward v0.1 and what is out of scope.
+- [Product requirements (PRD)](prd.md) — problem, users, numbered
+  requirements with shipped / v0.1 / proposed status, and the v0.1
+  exit criteria.
 
 Component notes live next to the code: [`apps/api`](../apps/api/README.md),
 [`apps/web`](../apps/web/README.md), and
