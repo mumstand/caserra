@@ -13,6 +13,8 @@ Playwright tests from the same suite.
 - [Product requirements (PRD)](prd.md) — problem, users, numbered
   requirements with shipped / v0.1 / proposed status, and the v0.1
   exit criteria.
+- [System architecture](architecture.md) — components, deployment,
+  data model, key flows, security model, and trade-offs, with diagrams.
 
 Component notes live next to the code: [`apps/api`](../apps/api/README.md),
 [`apps/web`](../apps/web/README.md), and

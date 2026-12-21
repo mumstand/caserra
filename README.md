@@ -87,7 +87,8 @@ Run `npm run build` to build the API and the web app, and
 - `Dockerfile`, `compose.yaml` — one-command Docker setup
 - `docs/` — [getting started](docs/getting-started.md),
   [automation](docs/automation.md), [API](docs/api.md), the
-  [roadmap](docs/roadmap.md), and the [PRD](docs/prd.md)
+  [roadmap](docs/roadmap.md), the [PRD](docs/prd.md), and the
+  [architecture](docs/architecture.md)
 
 ## Contributing
 
