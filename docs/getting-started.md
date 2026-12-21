@@ -181,7 +181,7 @@ and evidence stay in every run that used it.
 
 Once a case has a result, an **Evidence** section appears under it.
 Attach a screenshot, log, or text file (one file at a time, at most
-10 MB). Evidence is the proof behind a `failed` or `blocked` result:
+10 MiB). Evidence is the proof behind a `failed` or `blocked` result:
 what you saw, on which build. Attachments can be downloaded again from
 the run page, or deleted individually.
 
@@ -268,7 +268,7 @@ VITE_API_URL=http://127.0.0.1:3001 npm run build -w apps/web
   That is expected; use a fresh `CASERRA_DB` file if you want the demo
   again from scratch.
 - **An attachment upload is rejected.** One file per upload, non-empty,
-  at most 10 MB. Larger files return HTTP 413.
+  at most 10 MiB. Larger files return HTTP 413.
 - **The API answers HTTP 403 "Host ... is not allowed".** You opened
   Caserra under a host name other than `localhost` or `127.0.0.1`. Add
   that name to `CASERRA_ALLOWED_HOSTS` (and, for a separate UI origin,

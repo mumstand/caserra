@@ -88,13 +88,13 @@ Fastify 5 on Node.js 22+, TypeScript, ESM. Module map:
 
 | Module | Responsibility |
 | --- | --- |
-| `src/index.ts` | Composition root: registers guards, CORS, multipart (10 MB cap), routes, static UI; opens the DB, fails stale automation runs, listens on `HOST:PORT` (default `127.0.0.1:3001`) |
+| `src/index.ts` | Composition root: registers guards, CORS, multipart (10 MiB cap), routes, static UI; opens the DB, fails stale automation runs, listens on `HOST:PORT` (default `127.0.0.1:3001`) |
 | `src/security.ts` | Browser-request hardening: Host allow-list, Origin check on writes, CORS allow-list (§7) |
 | `src/routes.ts` | All HTTP endpoints: projects, suites, cases (incl. move/reorder/archive), runs, results, attachments, automation runs. Validation and error shape `{ "error": ... }` live here |
 | `src/db.ts` | Single `node:sqlite` connection (built into Node, no native module), migration runner with per-migration transaction + foreign-key check |
 | `src/runCases.ts` | Run case snapshots: copy a suite's active cases into a run at creation, in one transaction |
 | `src/summary.ts` | Pure run-summary counting (total/passed/failed/blocked/skipped/untested) |
-| `src/uploads.ts` | Evidence storage: server-generated file names, metadata rows, 10 MB limit, delete removes row + file |
+| `src/uploads.ts` | Evidence storage: server-generated file names, metadata rows, 10 MiB limit, delete removes row + file |
 | `src/runner.ts` | Automation runner: spawn Playwright, stream log, parse JSON report, map tests to cases, attach log/report/screenshots as evidence |
 | `src/static.ts` | Serves `apps/web/dist` via Fastify's not-found handler; API paths keep JSON 404s; path traversal cannot escape the dist directory; hashed assets get immutable caching |
 | `src/seed.ts` | Idempotent demo seed (project, smoke suite, 4 cases, 1 completed run); skips when data exists |
@@ -248,6 +248,12 @@ Design points that matter:
 - **One result per run+case** (`UNIQUE(run_id, test_case_id)`), written
   as an upsert — the same write path serves manual recording and the
   automation runner.
+- **Completed runs are locked at the API** (QA review FIND-01): result,
+  note, and evidence writes return 409, completion is idempotent, and
+  manual writes are also refused while an automation job owns the run.
+  Automation links are validated both-or-neither and unique per suite
+  (FIND-02/03); stale-job recovery closes the linked run atomically
+  (FIND-04).
 - **Evidence bytes are files, metadata is rows.** The database never
   holds blobs; a client can never choose a storage path.
 - **Migrations are forward-only SQL files**, each applied once inside a
@@ -272,7 +278,7 @@ sequenceDiagram
         T->>UI: pick status, write note
         UI->>API: POST /api/runs/:id/results (upsert)
         opt evidence
-            T->>UI: attach file (≤10 MB)
+            T->>UI: attach file (≤10 MiB)
             UI->>API: POST /api/results/:id/attachments (multipart)
         end
     end
@@ -358,7 +364,7 @@ the tester's own browser:
 | Hostile website POSTs to `127.0.0.1:3001` from the tester's browser | Origin guard on writes + CORS allow-list (§5.3) |
 | DNS rebinding (attacker domain resolving to loopback) | Host allow-list |
 | Path traversal via static files or upload names | Dist-directory containment check; server-generated stored names |
-| Oversized/malformed uploads | Multipart cap + explicit 10 MB / empty / multi-file rejection |
+| Oversized/malformed uploads | Multipart cap + explicit 10 MiB / empty / multi-file rejection |
 | Client choosing code to execute | Automation endpoint takes a suite id only; specs come from the repo folder |
 | Accidental network exposure | Loopback defaults in API bind and compose port publishing; warnings in docs |
 
@@ -373,7 +379,7 @@ the first post-v0.1 item before any networked deployment.
   each against a throwaway SQLite file: run summary, case authoring,
   attachments, automation report parsing/mapping, static serving,
   runs/snapshots/archive behaviour, and browser-request security
-  (51 tests at the time of writing).
+  (60 tests at the time of writing).
 - **Docs examples are executable claims**: the `curl` flows in
   [api.md](api.md) and the Docker stage sequence are re-run against the
   code before release.
@@ -389,7 +395,7 @@ the first post-v0.1 item before any networked deployment.
 | Monolith, one process | Small team, one machine; zero ops | No horizontal scaling; synchronous DB blocks the event loop |
 | SQLite via `node:sqlite` | No server, no native module, file backup | Single writer; revisit if multi-user hosting arrives |
 | API serves the web UI | One port/container, same-origin (no CORS in prod) | API process also serves static files (small, cached, hashed assets) |
-| Automation executed locally, not imported | The differentiator: results land on cases without CI plumbing | Specs run on the host; one run at a time; all specs in the folder execute |
+| Automation executed locally, not imported | The differentiator: results land on cases without CI plumbing | Specs run on the host; one run at a time; execution scoped to the suite's linked specs/titles (`--grep` substring limitation documented) |
 | Exact (spec, title) matching | Predictable, no fuzzy mapping surprises | Renaming a test unlinks it until the case is updated; log counts the miss |
 | Run snapshots + archive delete | Completed runs are trustworthy records | More storage per run; snapshot backfill for pre-005 runs is best-effort |
 | No auth in v0.1, loopback + browser guards | Ship the core loop first | Cannot be shared on a network yet |
@@ -404,8 +410,8 @@ hundreds of runs**. Known limits, in the order they would bite:
    adds users, sessions, and per-user attribution on results.
 2. **Concurrent writers** — synchronous SQLite serialises writes; fine
    for a team recording results, not for an organisation.
-3. **Automation throughput** — one run at a time, all specs each run;
-   suite-scoped spec selection and a job queue are the evolution path.
+3. **Automation throughput** — one run at a time; suite-scoped
+   selection shipped, a job queue is the evolution path.
 4. **Evidence volume** — files on local disk; object storage only if a
    hosted offering ever exists.
 5. **Database** — Postgres only if multi-instance hosting becomes a

@@ -128,8 +128,9 @@ That is also how the automation runner writes its results.
 
 ### Attach evidence
 
-One file per request, non-empty, at most 10 MB (larger files return
-HTTP 413). The file is stored on disk under a server-generated name; the
+One file per request, non-empty, at most 10 MiB / 10,485,760 bytes
+(larger files return HTTP 413). Evidence can be added or deleted only
+while the run is in progress. The file is stored on disk under a server-generated name; the
 response carries metadata only.
 
 ```sh
@@ -166,10 +167,12 @@ curl -s -X PATCH $BASE/api/runs/$RUN_ID \
   -d '{"status":"completed"}' | jq '{id, name, status, completed_at}'
 ```
 
-`completed` is the only status this endpoint accepts. Note the API does
-not lock a completed run against further result posts — the UI hides
-the controls, but scripts should treat a completed run as the record
-and start a new run for a retest.
+`completed` is the only status this endpoint accepts. A completed run
+is a read-only record enforced by the API: further result posts,
+evidence uploads, and evidence deletes return HTTP 409, downloads stay
+available, and repeating completion keeps the first `completed_at`.
+Start a new run for a retest. Starting a run on a suite with no active
+cases returns HTTP 400.
 
 ## Automation runs
 
@@ -188,7 +191,9 @@ automation run until its status is `completed` or `failed`:
 curl -s $BASE/api/automation-runs/1 | jq '{status, error, log_tail}'
 ```
 
-The response includes the last 50 log lines as `log_tail`. When it
+Execution is scoped to the suite's linked spec files and titles; a
+suite with no linked cases returns HTTP 400, and duplicate links return
+HTTP 409. The response includes the last 50 log lines as `log_tail`. When it
 completes, read the results like any other run:
 `GET /api/runs/<run_id>`. Only one automation run runs at a time;
 starting a second returns HTTP 409 with
@@ -216,7 +221,7 @@ gets recorded, and troubleshooting.
 | POST | `/api/suites/:id/automation-run` | Start a local Playwright run (202; 409 if one is running) |
 | GET | `/api/suites/:id/automation-runs` | Automation runs of a suite, newest first |
 | GET | `/api/automation-runs/:id` | One automation run with `log_tail` |
-| GET / POST | `/api/results/:resultId/attachments` | Evidence of one result / upload one file (max 10 MB) |
+| GET / POST | `/api/results/:resultId/attachments` | Evidence of one result / upload one file (max 10 MiB) |
 | GET | `/api/attachments/:id/download` | Download an evidence file |
 | DELETE | `/api/attachments/:id` | Delete an evidence file and its metadata |
 

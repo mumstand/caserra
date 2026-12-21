@@ -83,14 +83,17 @@ section of [API](api.md).
    including case.
 4. Click **Run automation** in the suite and open the resulting run.
 
-One behaviour to know before adding specs: an automation run executes
-**every** spec in `apps/automation/specs/` (`playwright test` with no
-filter), then maps the report onto the suite's linked cases. Specs
-belonging to another suite still execute; their tests are simply
-unmatched for this suite. Keep the folder to specs you are happy to run
-every time, and keep them fast and deterministic — the bundled
-`caserra-ui.spec.ts` smoke test, for example, skips itself when the web
-UI is not reachable.
+Execution is scoped to the suite: an automation run executes only the
+spec files linked from the suite's cases, filtered to the linked test
+titles, and the scope is shown in the UI and written to the run log.
+Specs belonging to another suite do not execute. One limitation: title
+filtering uses Playwright's `--grep` regex over full titles, so a linked
+title that is a substring of another test in the same file can also
+execute that test; its result is reported unmatched, never recorded on
+a case. Link rules: spec and title are set together or both empty, the
+pair is unique per suite (duplicates return HTTP 409), and the spec is
+a path relative to `apps/automation/specs/` — subfolders are allowed,
+so `auth/login.spec.ts` and `checkout/login.spec.ts` stay distinct.
 
 ## What a run records
 
@@ -133,8 +136,8 @@ docker run --rm -p 127.0.0.1:3001:3001 -v caserra-data:/data \
   ghcr.io/mumstand/caserra
 ```
 
-The same rules apply: every spec in the folder executes on each run,
-and results map onto cases by exact spec file name + test title. Specs
+The same rules apply: only the suite's linked specs and titles execute,
+and results map onto cases by exact spec path + test title. Specs
 run inside the container, so a spec that tests an app on your host
 machine should address it as `host.docker.internal` (on Linux, add
 `--add-host=host.docker.internal:host-gateway`), not `127.0.0.1` —

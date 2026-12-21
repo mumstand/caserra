@@ -72,6 +72,83 @@ function badRequest(reply: FastifyReply, message: string) {
   return reply.code(400).send({ error: message });
 }
 
+function conflict(reply: FastifyReply, message: string) {
+  return reply.code(409).send({ error: message });
+}
+
+/**
+ * Validate an automation link (QA review FIND-02/FIND-03): spec and title
+ * are both set or both empty, the spec is a relative path under
+ * apps/automation/specs, and no other active case in the suite already
+ * links the same (spec, title) pair — mapping must never depend on order.
+ */
+function validateAutomationLink(
+  db: ReturnType<typeof getDb>,
+  suiteId: number,
+  specRaw: unknown,
+  titleRaw: unknown,
+  excludeCaseId: number | null,
+): { spec: string; title: string } | { error: string; code: number } {
+  const spec = typeof specRaw === "string" ? specRaw.trim().replace(/\\/g, "/").replace(/^\.\//, "") : "";
+  const title = typeof titleRaw === "string" ? titleRaw.trim() : "";
+  if ((spec === "") !== (title === "")) {
+    return {
+      error:
+        "Automation link needs both 'automation_spec' and 'automation_title', or neither",
+      code: 400,
+    };
+  }
+  if (spec === "") return { spec, title };
+  if (
+    spec.startsWith("/") ||
+    spec.split("/").some((seg) => seg === ".." || seg === "") ||
+    !/\.spec\.(ts|js|mts|mjs)$/.test(spec)
+  ) {
+    return {
+      error:
+        "Field 'automation_spec' must be a relative spec path like 'login.spec.ts' or 'auth/login.spec.ts'",
+      code: 400,
+    };
+  }
+  const dup = db
+    .prepare(
+      `SELECT id, title FROM test_cases
+        WHERE suite_id = ? AND archived_at IS NULL
+          AND automation_spec = ? AND automation_title = ?
+          AND (? IS NULL OR id != ?) LIMIT 1`,
+    )
+    .get(suiteId, spec, title, excludeCaseId, excludeCaseId) as
+    | { id: number; title: string }
+    | undefined;
+  if (dup) {
+    return {
+      error: `Case #${dup.id} ("${dup.title}") in this suite already links ${spec} — "${title}". One Playwright test maps to one case per suite.`,
+      code: 409,
+    };
+  }
+  return { spec, title };
+}
+
+/**
+ * Why manual writes to a run are refused, or null when they are allowed
+ * (QA review FIND-01): a completed run is a record and never changes;
+ * while an automation job owns the run, manual edits would be overwritten.
+ */
+function runWriteBlock(db: ReturnType<typeof getDb>, runId: number): string | null {
+  const run = db.prepare("SELECT status FROM runs WHERE id = ?").get(runId) as
+    | { status: string }
+    | undefined;
+  if (!run) return null;
+  if (run.status === "completed") {
+    return "This run is completed and read-only. Start a new run to record a retest.";
+  }
+  const job = db
+    .prepare("SELECT 1 FROM automation_runs WHERE run_id = ? AND status = 'in_progress' LIMIT 1")
+    .get(runId);
+  if (job) return "An automation run is in progress for this run; wait for it to finish.";
+  return null;
+}
+
 function requireFields(
   reply: FastifyReply,
   body: Record<string, unknown>,
@@ -194,6 +271,14 @@ export function registerRoutes(app: FastifyInstance): void {
       const steps = Array.isArray(body.steps)
         ? (body.steps as unknown[]).filter((s): s is string => typeof s === "string")
         : [];
+      const link = validateAutomationLink(
+        db,
+        Number(req.params.id),
+        body.automation_spec,
+        body.automation_title,
+        null,
+      );
+      if ("error" in link) return reply.code(link.code).send({ error: link.error });
       const maxOrder = (
         db
           .prepare("SELECT COALESCE(MAX(sort_order), 0) AS m FROM test_cases WHERE suite_id = ?")
@@ -215,8 +300,8 @@ export function registerRoutes(app: FastifyInstance): void {
           JSON.stringify(steps),
           (body.expected_result as string | undefined) ?? "",
           (body.requirement_link as string | undefined) ?? "",
-          (body.automation_spec as string | undefined) ?? "",
-          (body.automation_title as string | undefined) ?? "",
+          link.spec,
+          link.title,
           maxOrder + 1,
         );
       const row = db
@@ -273,6 +358,16 @@ export function registerRoutes(app: FastifyInstance): void {
             ? body.automation_title
             : existing.automation_title,
       };
+      const link = validateAutomationLink(
+        db,
+        existing.suite_id,
+        next.automation_spec,
+        next.automation_title,
+        existing.id,
+      );
+      if ("error" in link) return reply.code(link.code).send({ error: link.error });
+      next.automation_spec = link.spec;
+      next.automation_title = link.title;
       db.prepare(
         `UPDATE test_cases SET title = ?, description = ?, priority = ?,
            preconditions = ?, steps = ?, expected_result = ?, requirement_link = ?,
@@ -326,6 +421,14 @@ export function registerRoutes(app: FastifyInstance): void {
       const targetSuite = db.prepare("SELECT * FROM suites WHERE id = ?").get(body.suite_id);
       if (!targetSuite) return notFound(reply, "Suite");
       if (body.suite_id === existing.suite_id) return parseSteps(existing);
+      const link = validateAutomationLink(
+        db,
+        body.suite_id,
+        existing.automation_spec,
+        existing.automation_title,
+        existing.id,
+      );
+      if ("error" in link) return reply.code(link.code).send({ error: link.error });
       const maxOrder = (
         db
           .prepare("SELECT COALESCE(MAX(sort_order), 0) AS m FROM test_cases WHERE suite_id = ?")
@@ -396,6 +499,19 @@ export function registerRoutes(app: FastifyInstance): void {
       const suite = db.prepare("SELECT * FROM suites WHERE id = ?").get(Number(req.params.id));
       if (!suite) return notFound(reply, "Suite");
       const body = (req.body ?? {}) as Record<string, unknown>;
+      const active = (
+        db
+          .prepare(
+            "SELECT COUNT(*) AS n FROM test_cases WHERE suite_id = ? AND archived_at IS NULL",
+          )
+          .get(Number(req.params.id)) as { n: number }
+      ).n;
+      if (active === 0) {
+        return badRequest(
+          reply,
+          "This suite has no active test cases. Add a case before starting a run.",
+        );
+      }
       const name =
         typeof body.name === "string" && body.name.trim() !== ""
           ? body.name
@@ -434,14 +550,21 @@ export function registerRoutes(app: FastifyInstance): void {
   app.patch(
     "/api/runs/:id",
     async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
-      const run = db.prepare("SELECT * FROM runs WHERE id = ?").get(Number(req.params.id));
+      const run = db.prepare("SELECT * FROM runs WHERE id = ?").get(Number(req.params.id)) as
+        | { status: string }
+        | undefined;
       if (!run) return notFound(reply, "Run");
       const body = (req.body ?? {}) as Record<string, unknown>;
       if (body.status !== "completed") {
         return badRequest(reply, "Only status 'completed' is supported here");
       }
+      // Completing twice keeps the first completed_at (FIND-01).
+      if (run.status === "completed") return run;
+      const block = runWriteBlock(db, Number(req.params.id));
+      if (block) return conflict(reply, block);
       db.prepare(
-        "UPDATE runs SET status = 'completed', completed_at = datetime('now') WHERE id = ?",
+        `UPDATE runs SET status = 'completed', completed_at = datetime('now')
+          WHERE id = ? AND status = 'in_progress'`,
       ).run(Number(req.params.id));
       return db.prepare("SELECT * FROM runs WHERE id = ?").get(Number(req.params.id));
     },
@@ -454,6 +577,8 @@ export function registerRoutes(app: FastifyInstance): void {
         | { id: number; suite_id: number }
         | undefined;
       if (!run) return notFound(reply, "Run");
+      const block = runWriteBlock(db, run.id);
+      if (block) return conflict(reply, block);
       const body = (req.body ?? {}) as Record<string, unknown>;
       if (typeof body.test_case_id !== "number" || !RESULT_STATUSES.includes(body.status as ResultStatus)) {
         return badRequest(
@@ -513,6 +638,27 @@ export function registerRoutes(app: FastifyInstance): void {
       if (isAutomationRunning(db)) {
         return reply.code(409).send({ error: "An automation run is already in progress" });
       }
+      const linked = db
+        .prepare(
+          `SELECT automation_spec, automation_title, COUNT(*) AS n FROM test_cases
+            WHERE suite_id = ? AND archived_at IS NULL
+              AND automation_spec != '' AND automation_title != ''
+            GROUP BY automation_spec, automation_title`,
+        )
+        .all(Number(req.params.id)) as { automation_spec: string; automation_title: string; n: number }[];
+      if (linked.length === 0) {
+        return badRequest(
+          reply,
+          "No cases in this suite are linked to automation. Link a case to a Playwright spec and title first.",
+        );
+      }
+      const dup = linked.find((l) => l.n > 1);
+      if (dup) {
+        return conflict(
+          reply,
+          `${dup.n} cases link ${dup.automation_spec} — "${dup.automation_title}". Fix the duplicate link before running automation.`,
+        );
+      }
       const { automationRunId, runId } = startAutomationRun(db, Number(req.params.id));
       return reply
         .code(202)
@@ -565,8 +711,12 @@ export function registerRoutes(app: FastifyInstance): void {
   app.post(
     "/api/results/:resultId/attachments",
     async (req: FastifyRequest<{ Params: { resultId: string } }>, reply) => {
-      const result = db.prepare("SELECT * FROM results WHERE id = ?").get(Number(req.params.resultId));
+      const result = db.prepare("SELECT * FROM results WHERE id = ?").get(Number(req.params.resultId)) as
+        | { run_id: number }
+        | undefined;
       if (!result) return notFound(reply, "Result");
+      const block = runWriteBlock(db, result.run_id);
+      if (block) return conflict(reply, block);
       if (!req.isMultipart()) {
         return badRequest(reply, "Expected a multipart upload with one file field");
       }
@@ -643,6 +793,11 @@ export function registerRoutes(app: FastifyInstance): void {
         | AttachmentRow
         | undefined;
       if (!row) return notFound(reply, "Attachment");
+      const result = db.prepare("SELECT run_id FROM results WHERE id = ?").get(row.result_id) as
+        | { run_id: number }
+        | undefined;
+      const block = result ? runWriteBlock(db, result.run_id) : null;
+      if (block) return conflict(reply, block);
       db.prepare("DELETE FROM attachments WHERE id = ?").run(Number(req.params.id));
       removeAttachmentFile(row.stored_name);
       return reply.code(204).send();

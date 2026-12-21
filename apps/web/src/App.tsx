@@ -543,9 +543,14 @@ function SuiteView({
           {automationBusy ? "Automation running…" : "Run automation"}
         </button>
       </div>
-      {linkedCases.length === 0 && (
+      {linkedCases.length === 0 ? (
         <p className="muted">
           Link a test case to a Playwright spec and title to enable automation runs.
+        </p>
+      ) : (
+        <p className="muted">
+          Runs only the {linkedCases.length} linked test(s) in this suite:{" "}
+          {linkedCases.map((c) => `${c.automation_spec} — ${c.automation_title}`).join("; ")}
         </p>
       )}
       {runs.length === 0 && <p className="muted">No runs yet.</p>}
@@ -678,6 +683,16 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
   }
 
   function complete() {
+    const untested = detail?.summary.untested ?? 0;
+    if (
+      untested > 0 &&
+      !window.confirm(
+        `${untested} case(s) are still untested. Completing locks this run ` +
+          `as a read-only record; a retest needs a new run. Complete anyway?`,
+      )
+    ) {
+      return;
+    }
     void run(async () => {
       await api.completeRun(runId);
       await load();
@@ -729,24 +744,28 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
                     <span className="muted">
                       {formatFileSize(a.size)} · {a.mime_type}
                     </span>{" "}
-                    <button
-                      className="secondary"
-                      onClick={() => removeAttachment(a)}
-                    >
-                      Delete
-                    </button>
+                    {detail.status !== "completed" && (
+                      <button
+                        className="secondary"
+                        onClick={() => removeAttachment(a)}
+                      >
+                        Delete
+                      </button>
+                    )}
                   </p>
                 ))}
-                <label>
-                  Attach a file (max 10 MB)
-                  <input
-                    type="file"
-                    onChange={(e) => {
-                      uploadEvidence(result.id, e.target.files?.[0]);
-                      e.target.value = "";
-                    }}
-                  />
-                </label>
+                {detail.status !== "completed" && (
+                  <label>
+                    Attach a file (max 10 MiB)
+                    <input
+                      type="file"
+                      onChange={(e) => {
+                        uploadEvidence(result.id, e.target.files?.[0]);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                )}
               </div>
             )}
             {detail.status !== "completed" && (
@@ -792,8 +811,12 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
           </div>
         );
       })}
-      {detail.status !== "completed" && (
+      {detail.status !== "completed" ? (
         <button onClick={complete}>Complete run</button>
+      ) : (
+        <p className="muted">
+          This run is completed and read-only. Start a new run to record a retest.
+        </p>
       )}
     </>
   );

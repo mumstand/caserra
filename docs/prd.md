@@ -4,11 +4,19 @@
 | --- | --- |
 | Product | Caserra — open-source test case management for small QA teams |
 | Status | Living document; describes the shipped product, the v0.1 release bar, and proposed work after v0.1 |
-| Version | 1.0 |
+| Version | 1.1 |
 | Date | 21 December 2026 |
 | Owner | Muhammad Iqbal ([@mumstand](https://github.com/mumstand)) |
 | Repository | https://github.com/mumstand/caserra |
 | License | MIT |
+
+Version 1.1 (21 December 2026) incorporates the senior QA review of
+v1.0: completed runs are now locked at the API (FIND-01), automation
+links are validated and unique per suite (FIND-02/03), stale-run
+recovery closes the linked run (FIND-04), and automation execution is
+scoped to the selected suite (FR-24 shipped). The review's verdict —
+delay the public v0.1 release until those findings closed — is recorded
+in the exit criteria below.
 
 Requirements carry a status so this document never promises more than the
 code does:
@@ -179,8 +187,20 @@ core is proven.
 - **FR-12 (Shipped).** A run shows a summary: total, passed, failed,
   blocked, skipped, untested. Untested is always visible — silence is
   not a pass.
-- **FR-13 (Shipped).** A run can be completed, after which the UI no
-  longer offers result changes. Retesting is a new run.
+- **FR-13 (Shipped).** A run can be completed, after which it is a
+  read-only record enforced by the API, not just the UI: result, note,
+  and evidence changes return HTTP 409, downloads stay available, and
+  repeating completion keeps the first `completed_at`. Completing with
+  untested cases asks for confirmation showing the untested count.
+  Retesting is a new run. A suite with no active cases cannot start a
+  run (HTTP 400).
+
+  Acceptance criteria (QA review §6.1): completing records the time
+  once; a completed run rejects result/note changes (409, summary
+  unchanged), evidence upload (409, nothing stored), and evidence
+  deletion (409, file still downloadable); master-case edits, moves,
+  and archives never change the snapshot, results, or evidence; a
+  retest is a new run with a different id.
 - **FR-14 (Shipped).** Manual and automation runs appear side by side in
   the suite's run list, newest first.
 - **FR-15 (Proposed).** A per-case history view: every result a case has
@@ -192,20 +212,29 @@ core is proven.
 
 - **FR-17 (Shipped).** A result can carry evidence attachments
   (screenshots, logs, text): one file per upload, non-empty, at most
-  10 MB, stored on disk under a server-generated name; the database
-  holds only metadata. Attachments can be listed, downloaded, and
-  deleted; deleting one removes the row and the file.
+  10 MiB (10,485,760 bytes), stored on disk under a server-generated
+  name; the database holds only metadata. Attachments can be listed,
+  downloaded, and deleted while the run is in progress; deleting one
+  removes the row and the file. On a completed run they are read-only
+  (FR-13).
 - **FR-18 (Shipped).** Automation runs attach their own evidence:
   Playwright stdout log and JSON report, plus failure screenshots on
   their failed results.
 
 ### 7.5 Automation execution
 
-- **FR-19 (Shipped).** A case links to automation with two fields, both
-  required: spec file name (inside `apps/automation/specs/`) and exact
-  test title. Matching is exact on the pair.
-- **FR-20 (Shipped).** **Run automation** in a suite executes the specs
-  through a local Playwright runner and records each matched result
+- **FR-19 (Shipped).** A case links to automation with two fields:
+  spec path relative to `apps/automation/specs/` (subfolders allowed,
+  so same-named files stay distinguishable) and exact test title. Both
+  fields are set together or both empty (manual case); a half-complete
+  link is rejected with HTTP 400 on create and edit. The pair is unique
+  among active cases in a suite — duplicates are rejected with HTTP 409
+  on create, edit, and move — so mapping never depends on case order.
+  Legacy duplicates are never auto-mapped; the run log reports them as
+  ambiguous. Matching is exact on the pair.
+- **FR-20 (Shipped).** **Run automation** in a suite executes only the
+  spec files and test titles linked from that suite (FR-24) through a
+  local Playwright runner and records each matched result
   (`passed` / `failed` / `skipped`; timeouts and interruptions record as
   `failed` with the first error line as the note) in a new completed run.
 - **FR-21 (Shipped).** Unlinked cases stay untested in an automation run;
@@ -214,14 +243,22 @@ core is proven.
   the run log.
 - **FR-22 (Shipped).** Only one automation run executes at a time;
   starting a second returns HTTP 409. Runs have a configurable timeout
-  (default 10 minutes). A missing Playwright/browser marks the run
-  `failed` with an actionable message instead of crashing the API.
+  (default 10 minutes). A missing Playwright/browser or a linked spec
+  file that does not exist marks the run `failed` with an actionable
+  message instead of crashing the API, and nothing executes. A suite
+  with no linked cases cannot start an automation run (HTTP 400).
+  While a job owns a run, manual result/evidence writes to that run
+  return HTTP 409 so the runner cannot overwrite them.
 - **FR-23 (Shipped).** The client can never choose a spec path or
   command; the API accepts a suite id only and runs specs from the
   repository's automation folder.
-- **FR-24 (Proposed).** Run only the specs linked from the selected
-  suite instead of every spec in the folder, once suites own disjoint
-  spec sets.
+- **FR-24 (Shipped).** Automation execution is scoped to the selected
+  suite: only spec files linked from its cases run, filtered to the
+  linked titles, and the scope is written to the run log and shown in
+  the UI before starting. Known limitation: title filtering uses
+  Playwright's `--grep` regex over full titles, so a linked title that
+  is a substring of another test in the same file can also execute that
+  test; its result is reported unmatched, never recorded on a case.
 - **FR-25 (Proposed).** Import results from an external CI Playwright run
   for teams whose automation cannot run locally. Local execution stays
   the primary path.
@@ -326,10 +363,14 @@ SQLite, migrations applied once and tracked in `schema_migrations`:
 
 ### Reliability and data integrity
 
-- **NFR-5 (Shipped).** Completed runs are immutable records (snapshots,
-  archived deletes). Result recording is idempotent per run+case.
-- **NFR-6 (Shipped).** A restart mid-automation-run marks the stale run
-  `failed` on next start instead of wedging the runner.
+- **NFR-5 (Shipped).** Completed runs are immutable records: case
+  snapshots, archived deletes, and API-enforced read-only results,
+  notes, evidence, and completion time (FR-13). Result recording is
+  idempotent per run+case while the run is in progress.
+- **NFR-6 (Shipped).** A restart mid-automation-run marks the stale job
+  `failed` and closes its run on next start, atomically and
+  idempotently, instead of wedging the runner or leaving a run
+  "in progress" forever.
 - **NFR-7 (Shipped).** Migrations run once, in order, on boot; seed is
   idempotent and never overwrites existing data.
 
@@ -359,8 +400,9 @@ SQLite, migrations applied once and tracked in `schema_migrations`:
 
 - **NFR-13 (Shipped).** API behaviour is covered by Vitest suites
   (summary, authoring, attachments, automation mapping, static serving,
-  runs/snapshots, browser-request security — 51 tests at the time of
-  writing). Docs examples are re-run against the code before release.
+  runs/snapshots, browser-request security, QA-review regressions —
+  60 tests at the time of writing). Docs examples are re-run against
+  the code before release.
 - **NFR-14 (Proposed).** A Playwright end-to-end suite for Caserra's own
   UI, run in CI. Today only a smoke spec exists, inside the demo specs.
 
@@ -379,6 +421,12 @@ measure after release, not claims:
 - **Author's own use:** Caserra used for at least one real regression
   cycle, with the gaps found filed as issues.
 
+Run-report definitions (denominators are the run snapshot; show N/A
+when a denominator is zero, and always show untested next to pass
+rate): progress = recorded / total; execution coverage =
+(passed + failed) / total; pass rate = passed / (passed + failed);
+blocked and untested rates use total.
+
 ## 12. Release plan
 
 ### v0.1 exit criteria
@@ -386,6 +434,8 @@ measure after release, not claims:
 - [x] M1–M4 shipped and verified live.
 - [x] Documentation with worked examples.
 - [x] Docker image and compose setup in the repo.
+- [x] QA review findings FIND-01 to FIND-04 closed with regression
+      tests; automation execution scoped per suite (FR-24).
 - [ ] CI workflow active; image built by a real Docker daemon in CI;
       GHCR package public and pull verified (FR-31).
 - [ ] Decision on merging the CSV/JSON export branch (FR-16).
@@ -401,8 +451,7 @@ measure after release, not claims:
 2. Per-case history view (FR-15) and case search/filter (FR-9).
 3. CSV import (FR-8) to ease migration from spreadsheets/Squash exports.
 4. Caserra's own Playwright e2e suite in CI (NFR-14).
-5. Suite-scoped automation runs (FR-24); external CI result import
-   (FR-25) if users ask for it.
+5. External CI result import (FR-25) if users ask for it.
 
 ## 13. Risks and mitigations
 
@@ -425,8 +474,8 @@ measure after release, not claims:
    enough for v0.1?
 4. **CSV import format:** match Squash/TestRail exports, or define a
    simple Caserra format and document the mapping?
-5. **Automation scope:** when suites grow disjoint spec sets, filter
-   specs per suite (FR-24) or keep run-everything simplicity?
+5. ~~Automation scope~~ — decided 21 December 2026: execution is
+   scoped per suite (FR-24 shipped).
 
 ## 15. Out of scope
 

@@ -93,7 +93,7 @@ happened. Upload with a multipart form and one `file` field:
 curl -F "file=@screenshot.png" http://127.0.0.1:3001/api/results/1/attachments
 ```
 
-- One file per request, at most **10 MB**. Larger files are rejected
+- One file per request, at most **10 MiB**. Larger files are rejected
   with 413, and requests with no file (or more than one) with 400.
 - Files are stored on disk under the uploads directory, never in the repo:
   `CASERRA_UPLOADS_DIR`, or `data/uploads` by default. The database holds

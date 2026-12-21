@@ -22,7 +22,9 @@ import { MAX_ATTACHMENT_BYTES, storeAttachment } from "./uploads.js";
  * POST /api/suites/:id/automation-run creates the run and returns 202
  * immediately, then the Playwright process runs in the background and its
  * JSON report is parsed into results on the matching cases through the
- * same upsert the manual results endpoint uses. One run at a time, local
+ * same upsert the manual results endpoint uses. Execution is scoped to
+ * the suite: only spec files linked from the suite's cases run, filtered
+ * to the linked test titles. One run at a time, local
  * machine only, no sandboxing — only run specs from the repo you trust.
  */
 
@@ -91,7 +93,18 @@ export function parsePlaywrightReport(report: unknown): ParsedTest[] {
   const root = (report ?? {}) as { suites?: ReportSuite[] };
   const walk = (suite: ReportSuite) => {
     for (const spec of suite.specs ?? []) {
-      const specName = basename(spec.file ?? suite.file ?? "");
+      // Keep the path relative to specs/ so same-named files in
+      // different subfolders stay distinguishable (GAP-19). Playwright
+      // reports paths relative to the config dir; absolute paths are
+      // trimmed at the specs/ segment, falling back to the basename.
+      const rawFile = (spec.file ?? suite.file ?? "").replace(/\\/g, "/");
+      const specsAt = rawFile.lastIndexOf("/specs/");
+      const specName =
+        specsAt >= 0
+          ? rawFile.slice(specsAt + "/specs/".length)
+          : rawFile.startsWith("/")
+            ? basename(rawFile)
+            : rawFile.replace(/^\.\//, "");
       for (const test of spec.tests ?? []) {
         const results = test.results ?? [];
         const result = results[results.length - 1];
@@ -145,18 +158,30 @@ export interface MappedResult {
 export function mapReportToCases(
   parsed: ParsedTest[],
   cases: LinkedCase[],
-): { mapped: MappedResult[]; unmatched: ParsedTest[]; missing: LinkedCase[] } {
+): {
+  mapped: MappedResult[];
+  unmatched: ParsedTest[];
+  missing: LinkedCase[];
+  ambiguous: ParsedTest[];
+} {
   const mapped: MappedResult[] = [];
   const unmatched: ParsedTest[] = [];
+  const ambiguous: ParsedTest[] = [];
   const matched = new Set<number>();
   for (const t of parsed) {
-    const c = cases.find(
+    const hits = cases.filter(
       (x) => x.automation_spec === t.spec && x.automation_title === t.title,
     );
-    if (!c) {
+    if (hits.length === 0) {
       unmatched.push(t);
       continue;
     }
+    // Legacy duplicate links (FIND-02): never pick a winner by order.
+    if (hits.length > 1) {
+      ambiguous.push(t);
+      continue;
+    }
+    const c = hits[0];
     matched.add(c.id);
     mapped.push({
       testCaseId: c.id,
@@ -169,7 +194,26 @@ export function mapReportToCases(
   const missing = cases.filter(
     (c) => c.automation_spec !== "" && c.automation_title !== "" && !matched.has(c.id),
   );
-  return { mapped, unmatched, missing };
+  return { mapped, unmatched, missing, ambiguous };
+}
+
+/** Escape a test title for use inside a Playwright --grep regex. */
+export function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Suite-scoped Playwright arguments: only the spec files linked from the
+ * suite's cases, filtered to the linked titles. Titles match as a regex
+ * against Playwright's full title, so a linked title that is a substring
+ * of another test in the same file can also execute that test; its result
+ * is then reported unmatched, never recorded on a case.
+ */
+export function scopedPlaywrightArgs(linked: LinkedCase[]): string[] {
+  const files = [...new Set(linked.map((c) => c.automation_spec))].sort();
+  const titles = [...new Set(linked.map((c) => c.automation_title))];
+  const grep = titles.map(escapeRegExp).join("|");
+  return ["test", ...files.map((f) => `specs/${f}`), "--grep", grep];
 }
 
 /** Best-effort scan of the Playwright test-results output for PNG files
@@ -232,14 +276,28 @@ export function isAutomationRunning(db: DatabaseSync): boolean {
   return row !== undefined;
 }
 
-/** On API boot, a run left in_progress by a restart can never finish —
- *  mark it failed so it does not wedge the runner forever. */
+/** On API boot, a job left in_progress by a restart can never finish —
+ *  mark it failed and close its run in the same transaction, so no run
+ *  stays "in progress" forever (FIND-04). Idempotent: a second call
+ *  changes nothing, including timestamps. */
 export function markStaleAutomationRunsFailed(db: DatabaseSync): void {
-  db.prepare(
-    `UPDATE automation_runs SET status = 'failed',
-       error = 'Server restarted while the run was in progress',
-       finished_at = datetime('now') WHERE status = 'in_progress'`,
-  ).run();
+  db.exec("BEGIN");
+  try {
+    db.prepare(
+      `UPDATE runs SET status = 'completed', completed_at = datetime('now')
+        WHERE status = 'in_progress' AND id IN
+          (SELECT run_id FROM automation_runs WHERE status = 'in_progress')`,
+    ).run();
+    db.prepare(
+      `UPDATE automation_runs SET status = 'failed',
+         error = 'Server restarted while the run was in progress',
+         finished_at = datetime('now') WHERE status = 'in_progress'`,
+    ).run();
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
   runningAutomationRunId = null;
 }
 
@@ -372,7 +430,7 @@ function finishRun(
          ORDER BY sort_order, id`,
       )
       .all(runId) as unknown as LinkedCase[];
-    const { mapped, unmatched, missing } = mapReportToCases(parsed, linked);
+    const { mapped, unmatched, missing, ambiguous } = mapReportToCases(parsed, linked);
 
     const upsert = db.prepare(UPSERT_RESULT_SQL);
     const resultIds = new Map<number, number>();
@@ -387,9 +445,26 @@ function finishRun(
     const logContent =
       readAutomationLog(automationRunId) +
       `\n[Caserra] automation run ${automationRunId}: ${mapped.length} result(s) recorded, ` +
-      `${unmatched.length} unmatched test(s), ${missing.length} linked case(s) with no matching test.\n`;
+      `${unmatched.length} unmatched test(s), ${missing.length} linked case(s) with no matching test` +
+      (ambiguous.length > 0
+        ? `, ${ambiguous.length} ambiguous test(s) skipped because multiple cases link them`
+        : "") +
+      `.\n`;
     const logData = truncateToLimit(Buffer.from(logContent, "utf-8"));
-    const reportData = truncateToLimit(readFileSync(reportFile));
+    const reportRaw = readFileSync(reportFile);
+    // A truncated JSON report would be unparseable evidence; attach an
+    // explicit placeholder instead of silently cutting the file.
+    const reportData =
+      reportRaw.length <= MAX_ATTACHMENT_BYTES
+        ? reportRaw
+        : Buffer.from(
+            JSON.stringify({
+              truncated: true,
+              bytes: reportRaw.length,
+              note: "Playwright report exceeded the 10 MB attachment limit and was not stored.",
+            }),
+            "utf-8",
+          );
 
     const failedIds = mapped.filter((m) => m.status === "failed").map((m) => m.testCaseId);
     const logTargets =
@@ -471,8 +546,44 @@ export function startAutomationRun(
     return { automationRunId: automationRunIdNum, runId: runIdNum };
   }
 
+  // Scope execution to this suite's linked specs and titles, taken from
+  // the run snapshot so mid-run edits cannot change what executes.
+  const linked = db
+    .prepare(
+      `SELECT test_case_id AS id, automation_spec, automation_title FROM run_cases
+        WHERE run_id = ? AND automation_spec != '' AND automation_title != ''
+        ORDER BY sort_order, id`,
+    )
+    .all(runIdNum) as unknown as LinkedCase[];
+  if (linked.length === 0) {
+    finishFailed(
+      db,
+      automationRunIdNum,
+      runIdNum,
+      "No cases in this suite are linked to automation, so there is nothing to run.",
+    );
+    return { automationRunId: automationRunIdNum, runId: runIdNum };
+  }
+  const specFiles = [...new Set(linked.map((c) => c.automation_spec))];
+  const missingFiles = specFiles.filter(
+    (f) => !existsSync(join(automationDir(), "specs", f)),
+  );
+  if (missingFiles.length > 0) {
+    finishFailed(
+      db,
+      automationRunIdNum,
+      runIdNum,
+      `Linked spec file(s) not found under apps/automation/specs: ${missingFiles.join(", ")}. Nothing was executed.`,
+    );
+    return { automationRunId: automationRunIdNum, runId: runIdNum };
+  }
+  writeFileSync(
+    automationLogPath(automationRunIdNum),
+    `[Caserra] scoped to suite ${suiteId}: ${linked.length} linked case(s) in ${specFiles.join(", ")}\n`,
+  );
+
   const timeoutMs = Number(process.env.CASERRA_AUTOMATION_TIMEOUT_MS ?? 10 * 60 * 1000);
-  const child = spawn(bin, ["test"], {
+  const child = spawn(bin, scopedPlaywrightArgs(linked), {
     cwd: automationDir(),
     env: process.env,
     stdio: ["ignore", "pipe", "pipe"],
