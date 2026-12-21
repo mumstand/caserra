@@ -19,6 +19,24 @@ Errors return a JSON body with one field, for example
 use [`jq`](https://jqlang.org/) to pull ids out of responses; without
 `jq`, copy the `id` values by hand.
 
+### Browser requests
+
+Because there is no authentication yet, the API refuses requests a
+hostile web page could send from the tester's browser:
+
+- CORS headers are only sent to origins in `CASERRA_ALLOWED_ORIGINS`
+  (default `http://localhost:5173,http://127.0.0.1:5173`, the Vite dev
+  server). The UI served by the API itself is same-origin and needs none.
+- `POST`, `PUT`, `PATCH` and `DELETE` requests that carry an `Origin`
+  header from any other site get HTTP 403.
+- Every request must use an allowed host name in its `Host` header
+  (`CASERRA_ALLOWED_HOSTS`, default `localhost,127.0.0.1,::1`), which
+  blocks DNS rebinding. Opening Caserra under any other name returns
+  HTTP 403 until you add that name.
+
+Scripts and CI jobs (curl, fetch from Node) send no `Origin` header and
+are not affected.
+
 ## Worked example: project to completed run
 
 This is the API version of the worked example in
@@ -77,7 +95,9 @@ change), reorder it inside its suite with
 `POST /api/cases/:id/reorder` and `{"direction":"up"}` or `"down"`, move
 it to another suite with `POST /api/cases/:id/move` and
 `{"suite_id": <id>}`, and delete it with `DELETE /api/cases/:id`
-(HTTP 204; its results and evidence files go with it).
+(HTTP 204). Deleting archives the case: it leaves its suite and is not
+in new runs, but past runs keep their copy of it, its results and its
+evidence. Every edit raises the case's `version`.
 
 ### Start a run and record results
 
@@ -89,7 +109,8 @@ RUN_ID=$(curl -s -X POST $BASE/api/suites/$SUITE_ID/runs \
 
 The run name is optional; without one the API names it `Run <date>`.
 Record one result per case. `status` is `passed`, `failed`, `blocked`,
-or `skipped`, and the case must belong to the run's suite:
+or `skipped`, and the case must be part of the run, meaning it was in
+the suite when the run started:
 
 ```sh
 RESULT_ID=$(curl -s -X POST $BASE/api/runs/$RUN_ID/results \
@@ -100,7 +121,9 @@ RESULT_ID=$(curl -s -X POST $BASE/api/runs/$RUN_ID/results \
 ```
 
 Recording is an upsert keyed by run and case: posting again for the same
-pair replaces the status and note instead of duplicating the result.
+pair replaces the status instead of duplicating the result. `note` is
+optional: send it to replace the note, leave it out to keep the note
+already saved on the result.
 That is also how the automation runner writes its results.
 
 ### Attach evidence
@@ -129,8 +152,10 @@ curl -s $BASE/api/runs/$RUN_ID | jq .summary
 # {"total":1,"passed":0,"failed":1,"blocked":0,"skipped":0,"untested":0}
 ```
 
-`GET /api/runs/:id` returns the run, its `summary` (total cases in the
-suite, and passed / failed / blocked / skipped / untested counts), and
+`GET /api/runs/:id` returns the run, its `cases` (the run's own copy of
+each case as it was when the run started, with `test_case_id` and
+`case_version`), its `summary` (total cases in the
+run, and passed / failed / blocked / skipped / untested counts), and
 its `results`, each with an `attachment_count`.
 
 Complete the run when you are done recording:

@@ -1,4 +1,5 @@
 import { getDb } from "./db.js";
+import { snapshotRunCases } from "./runCases.js";
 
 const DEMO_CASES = [
   {
@@ -118,6 +119,7 @@ function main(): void {
   const { lastInsertRowid: runId } = db
     .prepare("INSERT INTO runs (suite_id, name, status, completed_at) VALUES (?, ?, 'completed', datetime('now'))")
     .run(suiteId, "Smoke run #1");
+  snapshotRunCases(db, Number(runId), Number(suiteId));
   for (const r of DEMO_RESULTS) {
     db.prepare("INSERT INTO results (run_id, test_case_id, status, note) VALUES (?, ?, ?, ?)").run(
       runId,

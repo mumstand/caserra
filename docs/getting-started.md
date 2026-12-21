@@ -166,11 +166,18 @@ For each case, pick a result from **Record result…**:
   access). The note should name the blocker.
 - `skipped` — you deliberately did not run it this time.
 
-Write the note **before** choosing the status: the result is saved as
-soon as you pick a status, with the note currently in the box. To change
-a result, pick a status again — recording is an upsert per run and case,
-so the latest status and note replace the previous ones instead of
+The result is saved as soon as you pick a status. A note typed before
+that is saved with it; once the case has a result, type or edit the
+note and press **Save note** (or Enter). Changing the status on its own
+keeps the note already saved, including the error an automation run
+wrote. To change a result, pick a status again — recording is an upsert
+per run and case, so it replaces the previous status instead of
 creating a duplicate.
+
+A run keeps its own copy of each case as it was when the run started.
+Editing a case later, moving it to another suite, or deleting it does
+not change past runs: deleting a case only archives it, so its results
+and evidence stay in every run that used it.
 
 Once a case has a result, an **Evidence** section appears under it.
 Attach a screenshot, log, or text file (one file at a time, at most
@@ -203,6 +210,8 @@ The API reads these environment variables:
 | `CASERRA_AUTOMATION_TIMEOUT_MS` | `600000` (10 minutes) | Automation run timeout |
 | `CASERRA_WEB_DIST` | `apps/web/dist` | Built web UI the API serves at `/` when present |
 | `CASERRA_SEED` | `1` in Docker, unset from source | Docker only: `0` skips seeding the demo project |
+| `CASERRA_ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins that may call the API cross-origin (the Vite dev server by default). The UI served by the API needs no entry |
+| `CASERRA_ALLOWED_HOSTS` | `localhost,127.0.0.1,::1` | Comma-separated host names the API answers to; any other `Host` header gets HTTP 403. Add a name here if you open Caserra under one |
 
 Example: a throwaway database for trying things out.
 
@@ -241,6 +250,10 @@ VITE_API_URL=http://127.0.0.1:3001 npm run build -w apps/web
   automation run executes Playwright specs from this repository on the
   host machine. Keep `HOST` on `127.0.0.1` (the default) unless you
   fully trust the network, and only run specs you trust.
+- To keep other websites open in your browser from using the API, it
+  only answers browser requests from its own origin and the origins in
+  `CASERRA_ALLOWED_ORIGINS`, and only under the host names in
+  `CASERRA_ALLOWED_HOSTS`. See [API](api.md#browser-requests).
 
 ## Troubleshooting
 
@@ -256,5 +269,9 @@ VITE_API_URL=http://127.0.0.1:3001 npm run build -w apps/web
   again from scratch.
 - **An attachment upload is rejected.** One file per upload, non-empty,
   at most 10 MB. Larger files return HTTP 413.
+- **The API answers HTTP 403 "Host ... is not allowed".** You opened
+  Caserra under a host name other than `localhost` or `127.0.0.1`. Add
+  that name to `CASERRA_ALLOWED_HOSTS` (and, for a separate UI origin,
+  to `CASERRA_ALLOWED_ORIGINS`).
 - **Run automation is disabled.** No case in the suite is linked to a
   Playwright spec and title yet. See [Automation](automation.md).

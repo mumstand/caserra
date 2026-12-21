@@ -11,6 +11,7 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
+import { createRunWithSnapshot } from "./runCases.js";
 import { MAX_ATTACHMENT_BYTES, storeAttachment } from "./uploads.js";
 
 /**
@@ -361,13 +362,16 @@ function finishRun(
       return;
     }
     const parsed = parsePlaywrightReport(report);
+    // Map against the run's own copy of its cases (migration 005), so a
+    // case edited or archived while Playwright ran is still matched the
+    // way it was linked when the run started.
     const linked = db
       .prepare(
-        `SELECT id, automation_spec, automation_title FROM test_cases
-         WHERE suite_id = (SELECT suite_id FROM automation_runs WHERE id = ?)
+        `SELECT test_case_id AS id, automation_spec, automation_title FROM run_cases
+         WHERE run_id = ?
          ORDER BY sort_order, id`,
       )
-      .all(automationRunId) as unknown as LinkedCase[];
+      .all(runId) as unknown as LinkedCase[];
     const { mapped, unmatched, missing } = mapReportToCases(parsed, linked);
 
     const upsert = db.prepare(UPSERT_RESULT_SQL);
@@ -445,9 +449,7 @@ export function startAutomationRun(
   suiteId: number,
 ): { automationRunId: number; runId: number } {
   const name = `Automation run ${new Date().toISOString().slice(0, 16).replace("T", " ")}`;
-  const { lastInsertRowid: runId } = db
-    .prepare("INSERT INTO runs (suite_id, name) VALUES (?, ?)")
-    .run(suiteId, name);
+  const runId = createRunWithSnapshot(db, suiteId, name);
   const { lastInsertRowid: automationRunId } = db
     .prepare("INSERT INTO automation_runs (suite_id, run_id, status) VALUES (?, ?, 'in_progress')")
     .run(suiteId, Number(runId));

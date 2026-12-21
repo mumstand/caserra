@@ -4,12 +4,16 @@ import multipart from "@fastify/multipart";
 import { getDb } from "./db.js";
 import { registerRoutes } from "./routes.js";
 import { registerStaticWeb } from "./static.js";
+import { corsOrigin, registerRequestGuards } from "./security.js";
 import { MAX_ATTACHMENT_BYTES } from "./uploads.js";
 import { markStaleAutomationRunsFailed } from "./runner.js";
 
 const app = Fastify({ logger: true });
 
-await app.register(cors, { origin: true });
+// No auth yet: only allowlisted origins get CORS, and Host / Origin are
+// checked on every request (see security.ts).
+registerRequestGuards(app);
+await app.register(cors, { origin: corsOrigin });
 await app.register(multipart, { limits: { fileSize: MAX_ATTACHMENT_BYTES } });
 registerRoutes(app);
 // Serve the built web UI from this process when a build exists, so a

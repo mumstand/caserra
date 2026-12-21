@@ -102,8 +102,28 @@ export interface AutomationRunDetail extends AutomationRun {
   log_tail: string;
 }
 
+/** A run's own copy of a test case, taken when the run started. Editing
+ *  or deleting the case later does not change it. */
+export interface RunCase {
+  id: number;
+  run_id: number;
+  test_case_id: number;
+  case_version: number;
+  title: string;
+  description: string;
+  priority: Priority;
+  preconditions: string;
+  steps: string[];
+  expected_result: string;
+  requirement_link: string;
+  automation_spec: string;
+  automation_title: string;
+  sort_order: number;
+}
+
 export interface RunDetail extends Run {
   summary: RunSummary;
+  cases: RunCase[];
   results: RunResult[];
 }
 
@@ -168,10 +188,12 @@ export const api = {
       body: JSON.stringify({ name }),
     }),
   getRun: (runId: number) => request<RunDetail>(`/api/runs/${runId}`),
-  recordResult: (runId: number, test_case_id: number, status: ResultStatus, note: string) =>
+  /** Record a status. Leave `note` out to keep the note already saved on
+   *  the result; send a string (even "") to replace it. */
+  recordResult: (runId: number, test_case_id: number, status: ResultStatus, note?: string) =>
     request<RunResult>(`/api/runs/${runId}/results`, {
       method: "POST",
-      body: JSON.stringify({ test_case_id, status, note }),
+      body: JSON.stringify(note === undefined ? { test_case_id, status } : { test_case_id, status, note }),
     }),
   completeRun: (runId: number) =>
     request<Run>(`/api/runs/${runId}`, {
