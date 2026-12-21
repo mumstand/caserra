@@ -4,13 +4,18 @@
 | --- | --- |
 | Product | Caserra — open-source test case management for small QA teams |
 | Status | Living document; describes the shipped product, the v0.1 release bar, and proposed work after v0.1 |
-| Version | 1.1 |
+| Version | 1.2 |
 | Date | 21 December 2026 |
 | Owner | Muhammad Iqbal ([@mumstand](https://github.com/mumstand)) |
 | Repository | https://github.com/mumstand/caserra |
 | License | MIT |
 
-Version 1.1 (21 December 2026) incorporates the senior QA review of
+Version 1.2 (21 December 2026) incorporates the architecture QA
+review: per-job Playwright artifacts (ARCH-01), setup failures cannot
+wedge the runner (ARCH-03), job-level mapping counts and evidence
+completeness (ARCH-04/05), schema constraints matching the data model
+(ARCH-06), and batch evidence loading (ARCH-07). Version 1.1
+incorporates the senior QA review of
 v1.0: completed runs are now locked at the API (FIND-01), automation
 links are validated and unique per suite (FIND-02/03), stale-run
 recovery closes the linked run (FIND-04), and automation execution is
@@ -401,7 +406,7 @@ SQLite, migrations applied once and tracked in `schema_migrations`:
 - **NFR-13 (Shipped).** API behaviour is covered by Vitest suites
   (summary, authoring, attachments, automation mapping, static serving,
   runs/snapshots, browser-request security, QA-review regressions —
-  60 tests at the time of writing). Docs examples are re-run against
+  67 tests at the time of writing). Docs examples are re-run against
   the code before release.
 - **NFR-14 (Proposed).** A Playwright end-to-end suite for Caserra's own
   UI, run in CI. Today only a smoke spec exists, inside the demo specs.
@@ -436,6 +441,9 @@ blocked and untested rates use total.
 - [x] Docker image and compose setup in the repo.
 - [x] QA review findings FIND-01 to FIND-04 closed with regression
       tests; automation execution scoped per suite (FR-24).
+- [x] Architecture review findings ARCH-01 to ARCH-07 closed with
+      regression tests (per-job artifacts, job-level status, schema
+      constraints, batch evidence loading).
 - [ ] CI workflow active; image built by a real Docker daemon in CI;
       GHCR package public and pull verified (FR-31).
 - [ ] Decision on merging the CSV/JSON export branch (FR-16).

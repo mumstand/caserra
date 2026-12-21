@@ -11,6 +11,7 @@ const MIGRATIONS = [
   "003_attachments.sql",
   "004_automation.sql",
   "005_run_snapshots.sql",
+  "006_job_integrity.sql",
 ];
 
 function migrationPath(name: string): string {

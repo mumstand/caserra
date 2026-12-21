@@ -183,9 +183,12 @@ describe("automation-run endpoints", () => {
     });
     // Drive the in-progress state through the automation_runs row directly
     // so no real browser is spawned.
+    const { lastInsertRowid: runId } = db
+      .prepare("INSERT INTO runs (suite_id, name) VALUES (?, 'Busy run')")
+      .run(suite.id);
     db.prepare(
-      "INSERT INTO automation_runs (suite_id, status) VALUES (?, 'in_progress')",
-    ).run(suite.id);
+      "INSERT INTO automation_runs (suite_id, run_id, status) VALUES (?, ?, 'in_progress')",
+    ).run(suite.id, Number(runId));
     try {
       const conflict = await app.inject({
         method: "POST",

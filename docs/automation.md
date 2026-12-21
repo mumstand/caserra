@@ -118,6 +118,12 @@ so `auth/login.spec.ts` and `checkout/login.spec.ts` stay distinct.
   produces no report, times out, or the report cannot be parsed, with
   the reason shown in the UI and returned by the API.
 
+Each job writes its Playwright report and output to its own directory
+(`apps/automation/test-results/job-<id>/`), so a job can never inherit
+a previous job's results; a job that produces no report of its own
+fails with its cases left untested. Mapping counts and evidence
+completeness are stored on the job and shown on the run page.
+
 Only one automation run runs at a time, across all suites. Starting a
 second one while one is in progress returns HTTP 409 and the UI keeps
 polling the first. The timeout is `CASERRA_AUTOMATION_TIMEOUT_MS`
@@ -163,7 +169,7 @@ no authentication yet, so anyone who can reach the API can start a run.
   `playwright-stdout.log` evidence: its last line counts unmatched
   tests and missing linked cases.
 - **The run failed with no report.** Playwright exited before writing
-  `apps/automation/test-results/report.json` — usually a spec syntax
+  `apps/automation/test-results/job-<id>/report.json` — usually a spec syntax
   error or a missing browser. The error message includes the last log
   lines; reproduce with `npx playwright test` inside
   `apps/automation`.

@@ -119,7 +119,7 @@ through the same endpoints.
 ### 2.3 `apps/automation` — the specs
 
 Playwright specs the runner executes, plus `playwright.config.ts`
-(JSON reporter to `test-results/report.json`, screenshot only on
+(JSON reporter to a per-job artifact directory, screenshot only on
 failure, one worker, 30 s test timeout). `@playwright/test` is a runtime
 dependency so production installs and the Docker image keep the runner.
 Bundled specs: a network-free demo spec against a local fixture page,
@@ -253,7 +253,9 @@ Design points that matter:
   manual writes are also refused while an automation job owns the run.
   Automation links are validated both-or-neither and unique per suite
   (FIND-02/03); stale-job recovery closes the linked run atomically
-  (FIND-04).
+  (FIND-04). Migration 006 tightens the schema to the ERD: one job owns
+  exactly one run (`run_id NOT NULL UNIQUE`) and results reference the
+  run snapshot by composite foreign key.
 - **Evidence bytes are files, metadata is rows.** The database never
   holds blobs; a client can never choose a storage path.
 - **Migrations are forward-only SQL files**, each applied once inside a
@@ -305,26 +307,32 @@ sequenceDiagram
     alt a run is already in progress
         API-->>UI: 409
     else
-        R->>DB: INSERT run + snapshot, INSERT automation_run
+        R->>DB: INSERT run + snapshot + job (one transaction)
+        R->>R: prepare log + per-job artifact dir (failure = job failed, lock released)
+        R->>PW: spawn scoped "playwright test" (CASERRA_JOB_DIR set)
         API-->>UI: 202 {automation_run_id, run_id}
-        R->>PW: spawn "playwright test" in apps/automation
         loop UI polls
             UI->>API: GET /api/automation-runs/:id
             API-->>UI: status + log tail
         end
-        PW-->>R: exit + test-results/report.json
+        PW-->>R: exit + job-<id>/report.json (never a previous job's)
         R->>R: parse report, match (spec, title) exactly
         R->>DB: upsert results, attach log/report/screenshots
-        R->>DB: automation_run completed, run completed
+        R->>DB: job completed with mapping counts + evidence_error, run completed
     end
 ```
 
 Failure handling is part of the design: missing Playwright/browser, no
-report, unparseable report, and timeout each mark the automation run
-`failed` with an actionable message; the API never crashes because a
-spec did. A restart mid-run marks the stale run `failed` at next boot.
-Test failures are **results**, not runner errors — a run with failed
-tests still completes.
+report in the job's own artifact directory, unparseable report, setup
+storage failure, and timeout each mark the automation run `failed` with
+an actionable message and release the runner lock; the API never
+crashes because a spec did. A restart mid-run marks the stale job
+`failed` and closes its run at next boot. Test failures are
+**results**, not runner errors — a run with failed tests still
+completes. Process status, test results, mapping counts
+(mapped/missing/unmatched/ambiguous), and evidence completeness
+(`evidence_error`) are stored and shown separately, so a passed summary
+cannot hide failed evidence storage or a zero-match mapping.
 
 ### 5.3 Request lifecycle
 
@@ -348,11 +356,14 @@ data/                        (Docker: the /data volume)
   caserra.db                 SQLite database (all structured data)
   uploads/                   evidence bytes, server-generated names
   automation-logs/<id>.log   runner stdout per automation run
-apps/automation/test-results/report.json   last Playwright JSON report
+apps/automation/test-results/job-<id>/   per-job Playwright report + output
 ```
 
 Backup = stop the process, copy `caserra.db` **and** `uploads/`
-together. Nothing else holds state: no sessions, no cache to warm.
+together; that restores runs, results, and evidence. Raw runner logs
+(`automation-logs/`) and per-job artifacts are operational data: include
+them if log tails must survive, otherwise they are safe to drop.
+Nothing else holds state: no sessions, no cache to warm.
 
 ## 7. Security architecture
 
@@ -379,7 +390,7 @@ the first post-v0.1 item before any networked deployment.
   each against a throwaway SQLite file: run summary, case authoring,
   attachments, automation report parsing/mapping, static serving,
   runs/snapshots/archive behaviour, and browser-request security
-  (60 tests at the time of writing).
+  (67 tests at the time of writing).
 - **Docs examples are executable claims**: the `curl` flows in
   [api.md](api.md) and the Docker stage sequence are re-run against the
   code before release.

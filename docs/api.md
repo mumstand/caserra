@@ -193,7 +193,11 @@ curl -s $BASE/api/automation-runs/1 | jq '{status, error, log_tail}'
 
 Execution is scoped to the suite's linked spec files and titles; a
 suite with no linked cases returns HTTP 400, and duplicate links return
-HTTP 409. The response includes the last 50 log lines as `log_tail`. When it
+HTTP 409. The response includes the last 50 log lines as `log_tail`,
+plus job-level `mapped_count`, `missing_count`, `unmatched_count`,
+`ambiguous_count`, and `evidence_error`. `GET /api/runs/:id` embeds the
+owning job as `automation`, and `GET /api/runs/:id/attachments` returns
+all evidence metadata for the run in one request. When it
 completes, read the results like any other run:
 `GET /api/runs/<run_id>`. Only one automation run runs at a time;
 starting a second returns HTTP 409 with
@@ -220,7 +224,8 @@ gets recorded, and troubleshooting.
 | POST | `/api/runs/:id/results` | Record or update a result (upsert) |
 | POST | `/api/suites/:id/automation-run` | Start a local Playwright run (202; 409 if one is running) |
 | GET | `/api/suites/:id/automation-runs` | Automation runs of a suite, newest first |
-| GET | `/api/automation-runs/:id` | One automation run with `log_tail` |
+| GET | `/api/automation-runs/:id` | One automation run with `log_tail` and mapping counts |
+| GET | `/api/runs/:id/attachments` | All evidence metadata for a run (batch) |
 | GET / POST | `/api/results/:resultId/attachments` | Evidence of one result / upload one file (max 10 MiB) |
 | GET | `/api/attachments/:id/download` | Download an evidence file |
 | DELETE | `/api/attachments/:id` | Delete an evidence file and its metadata |

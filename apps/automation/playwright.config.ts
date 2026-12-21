@@ -21,11 +21,18 @@ function proxyFromEnv(): { server: string; bypass: string } | undefined {
 
 const proxy = proxyFromEnv();
 
+// The Caserra runner gives every job its own artifact directory through
+// CASERRA_JOB_DIR, so a job can never read a previous job's report
+// (architecture QA review ARCH-01). Manual runs keep the default folder.
+const jobDir = process.env.CASERRA_JOB_DIR;
+
 export default defineConfig({
   testDir: "./specs",
-  outputDir: "./test-results",
+  outputDir: jobDir ? `${jobDir}/output` : "./test-results",
   // The Caserra runner parses this JSON report to map results to cases.
-  reporter: [["json", { outputFile: "./test-results/report.json" }]],
+  reporter: [
+    ["json", { outputFile: jobDir ? `${jobDir}/report.json` : "./test-results/report.json" }],
+  ],
   use: {
     screenshot: "only-on-failure",
     trace: "off",

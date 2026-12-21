@@ -377,6 +377,11 @@ function SuiteView({
         run_id: created.run_id,
         status: "in_progress",
         error: "",
+        mapped_count: 0,
+        missing_count: 0,
+        unmatched_count: 0,
+        ambiguous_count: 0,
+        evidence_error: "",
         created_at: new Date().toISOString(),
         finished_at: null,
         log_tail: "",
@@ -607,9 +612,11 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
           }
           return next;
         });
+        // One batch request for all evidence metadata (ARCH-07).
+        const all = await api.listRunAttachments(runId);
         const byResult: Record<number, Attachment[]> = {};
-        for (const r of d.results) {
-          byResult[r.id] = await api.listAttachments(r.id);
+        for (const a of all) {
+          (byResult[a.result_id] ??= []).push(a);
         }
         setAttachments(byResult);
       }),
@@ -710,6 +717,24 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
         <span className="badge">{detail.status === "completed" ? "completed" : "in progress"}</span>
       </h2>
       {error && <div className="error">{error}</div>}
+      {detail.automation && detail.automation.status === "failed" && (
+        <div className="error">
+          Automation job failed: {detail.automation.error || "see the run log"}
+        </div>
+      )}
+      {detail.automation && detail.automation.evidence_error && (
+        <div className="error">
+          Evidence incomplete: {detail.automation.evidence_error}
+        </div>
+      )}
+      {detail.automation &&
+        detail.automation.status === "completed" &&
+        detail.automation.mapped_count === 0 && (
+          <div className="error">
+            No linked case matched a Playwright test ({detail.automation.unmatched_count}{" "}
+            unmatched, {detail.automation.missing_count} missing). Cases stay untested.
+          </div>
+        )}
       <div className="summary">
         <span>Total: {summary.total}</span>
         <span>Passed: {summary.passed}</span>

@@ -6,12 +6,13 @@ import {
   readdirSync,
   readFileSync,
   statSync,
+  appendFileSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
-import { createRunWithSnapshot } from "./runCases.js";
+import { snapshotRunCases } from "./runCases.js";
 import { MAX_ATTACHMENT_BYTES, storeAttachment } from "./uploads.js";
 
 /**
@@ -35,8 +36,14 @@ export function automationDir(): string {
   return resolve(here, "..", "..", "automation");
 }
 
-export function automationReportPath(): string {
-  return join(automationDir(), "test-results", "report.json");
+/** Every job gets its own artifact directory (ARCH-01): the Playwright
+ *  report and test output of one job can never be read as another's. */
+export function jobArtifactsDir(automationRunId: number): string {
+  return join(automationDir(), "test-results", `job-${automationRunId}`);
+}
+
+export function automationReportPath(automationRunId: number): string {
+  return join(jobArtifactsDir(automationRunId), "report.json");
 }
 
 /** Runner stdout logs live under data/automation-logs (gitignored). */
@@ -61,6 +68,11 @@ export interface AutomationRunRow {
   run_id: number | null;
   status: "in_progress" | "completed" | "failed";
   error: string;
+  mapped_count: number;
+  missing_count: number;
+  unmatched_count: number;
+  ambiguous_count: number;
+  evidence_error: string;
   created_at: string;
   finished_at: string | null;
 }
@@ -350,18 +362,38 @@ function findPlaywrightBinary(): string | null {
   return null;
 }
 
+export interface JobOutcome {
+  mapped: number;
+  missing: number;
+  unmatched: number;
+  ambiguous: number;
+  evidenceError: string;
+}
+
 function markAutomationFinished(
   db: DatabaseSync,
   automationRunId: number,
   runId: number,
   status: "completed" | "failed",
   error: string,
+  outcome?: JobOutcome,
 ): void {
   runningAutomationRunId = null;
   db.prepare(
-    `UPDATE automation_runs SET status = ?, error = ?, finished_at = datetime('now')
+    `UPDATE automation_runs SET status = ?, error = ?, finished_at = datetime('now'),
+       mapped_count = ?, missing_count = ?, unmatched_count = ?,
+       ambiguous_count = ?, evidence_error = ?
      WHERE id = ?`,
-  ).run(status, error, automationRunId);
+  ).run(
+    status,
+    error,
+    outcome?.mapped ?? 0,
+    outcome?.missing ?? 0,
+    outcome?.unmatched ?? 0,
+    outcome?.ambiguous ?? 0,
+    outcome?.evidenceError ?? "",
+    automationRunId,
+  );
   db.prepare(
     "UPDATE runs SET status = 'completed', completed_at = datetime('now') WHERE id = ?",
   ).run(runId);
@@ -385,14 +417,15 @@ const UPSERT_RESULT_SQL = `INSERT INTO results (run_id, test_case_id, status, no
   ON CONFLICT (run_id, test_case_id)
   DO UPDATE SET status = excluded.status, note = excluded.note`;
 
-function finishRun(
+/** Exported for regression tests (AT-01/02/07/08). */
+export function finishRun(
   db: DatabaseSync,
   automationRunId: number,
   runId: number,
   code: number | null,
 ): void {
   try {
-    const reportFile = automationReportPath();
+    const reportFile = automationReportPath(automationRunId);
     if (!existsSync(reportFile)) {
       const tail = getAutomationLogTail(automationRunId, 20);
       markAutomationFinished(
@@ -442,14 +475,21 @@ function finishRun(
       resultIds.set(m.testCaseId, row.id);
     }
 
-    const logContent =
-      readAutomationLog(automationRunId) +
-      `\n[Caserra] automation run ${automationRunId}: ${mapped.length} result(s) recorded, ` +
+    const summaryLine =
+      `[Caserra] automation run ${automationRunId}: ${mapped.length} result(s) recorded, ` +
       `${unmatched.length} unmatched test(s), ${missing.length} linked case(s) with no matching test` +
       (ambiguous.length > 0
         ? `, ${ambiguous.length} ambiguous test(s) skipped because multiple cases link them`
         : "") +
-      `.\n`;
+      `.`;
+    // The mapping summary always lands in the job log, even when no case
+    // matched and there is no result to attach evidence to (ARCH-05).
+    try {
+      appendFileSync(automationLogPath(automationRunId), `\n${summaryLine}\n`);
+    } catch {
+      // Log append failure is reported through evidence_error below.
+    }
+    const logContent = readAutomationLog(automationRunId);
     const logData = truncateToLimit(Buffer.from(logContent, "utf-8"));
     const reportRaw = readFileSync(reportFile);
     // A truncated JSON report would be unparseable evidence; attach an
@@ -466,20 +506,36 @@ function finishRun(
             "utf-8",
           );
 
+    // Evidence storage failures must not hide recorded results, and
+    // recorded results must not hide evidence failures (ARCH-04): the
+    // job completes with evidence_error set, shown separately in the UI.
+    const evidenceErrors: string[] = [];
+    const storeEvidence = (
+      resultId: number,
+      filename: string,
+      mime: string,
+      data: Buffer,
+    ) => {
+      try {
+        storeAttachment(db, resultId, filename, mime, data);
+      } catch (err) {
+        evidenceErrors.push(`${filename}: ${(err as Error).message}`);
+      }
+    };
     const failedIds = mapped.filter((m) => m.status === "failed").map((m) => m.testCaseId);
     const logTargets =
       failedIds.length > 0 ? failedIds : mapped.slice(0, 1).map((m) => m.testCaseId);
     for (const caseId of logTargets) {
       const resultId = resultIds.get(caseId);
       if (resultId === undefined) continue;
-      storeAttachment(db, resultId, "playwright-stdout.log", "text/plain", logData);
+      storeEvidence(resultId, "playwright-stdout.log", "text/plain", logData);
     }
     const firstId = mapped.length > 0 ? resultIds.get(mapped[0].testCaseId) : undefined;
     if (firstId !== undefined) {
-      storeAttachment(db, firstId, "playwright-report.json", "application/json", reportData);
+      storeEvidence(firstId, "playwright-report.json", "application/json", reportData);
     }
 
-    const testResultsDir = join(automationDir(), "test-results");
+    const testResultsDir = join(jobArtifactsDir(automationRunId), "output");
     for (const t of parsed) {
       if (t.status !== "failed") continue;
       const m = mapped.find((x) => x.spec === t.spec && x.title === t.title);
@@ -494,14 +550,20 @@ function finishRun(
         try {
           const data = readFileSync(p);
           if (data.length > MAX_ATTACHMENT_BYTES) continue;
-          storeAttachment(db, resultId, basename(p), "image/png", data);
+          storeEvidence(resultId, basename(p), "image/png", data);
         } catch {
           // A missing or unreadable screenshot must not fail the run.
         }
       }
     }
 
-    markAutomationFinished(db, automationRunId, runId, "completed", "");
+    markAutomationFinished(db, automationRunId, runId, "completed", "", {
+      mapped: mapped.length,
+      missing: missing.length,
+      unmatched: unmatched.length,
+      ambiguous: ambiguous.length,
+      evidenceError: evidenceErrors.join("; "),
+    });
   } catch (err) {
     markAutomationFinished(
       db,
@@ -524,16 +586,44 @@ export function startAutomationRun(
   suiteId: number,
 ): { automationRunId: number; runId: number } {
   const name = `Automation run ${new Date().toISOString().slice(0, 16).replace("T", " ")}`;
-  const runId = createRunWithSnapshot(db, suiteId, name);
-  const { lastInsertRowid: automationRunId } = db
-    .prepare("INSERT INTO automation_runs (suite_id, run_id, status) VALUES (?, ?, 'in_progress')")
-    .run(suiteId, Number(runId));
-  const automationRunIdNum = Number(automationRunId);
-  const runIdNum = Number(runId);
+  // Run, snapshot, and job in one transaction: no orphan run or job.
+  let runIdNum = 0;
+  let automationRunIdNum = 0;
+  db.exec("BEGIN");
+  try {
+    const { lastInsertRowid: runId } = db
+      .prepare("INSERT INTO runs (suite_id, name) VALUES (?, ?)")
+      .run(suiteId, name);
+    runIdNum = Number(runId);
+    snapshotRunCases(db, runIdNum, suiteId);
+    const { lastInsertRowid: automationRunId } = db
+      .prepare(
+        "INSERT INTO automation_runs (suite_id, run_id, status) VALUES (?, ?, 'in_progress')",
+      )
+      .run(suiteId, runIdNum);
+    automationRunIdNum = Number(automationRunId);
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
   runningAutomationRunId = automationRunIdNum;
 
-  mkdirSync(automationLogsDir(), { recursive: true });
-  writeFileSync(automationLogPath(automationRunIdNum), "");
+  // Setup failures (log/artifacts directories) fail the job cleanly and
+  // release the runner lock instead of wedging it (ARCH-03).
+  try {
+    mkdirSync(automationLogsDir(), { recursive: true });
+    writeFileSync(automationLogPath(automationRunIdNum), "");
+    mkdirSync(jobArtifactsDir(automationRunIdNum), { recursive: true });
+  } catch (err) {
+    finishFailed(
+      db,
+      automationRunIdNum,
+      runIdNum,
+      `Could not prepare automation storage: ${(err as Error).message}`,
+    );
+    return { automationRunId: automationRunIdNum, runId: runIdNum };
+  }
 
   const bin = findPlaywrightBinary();
   if (!bin) {
@@ -585,7 +675,7 @@ export function startAutomationRun(
   const timeoutMs = Number(process.env.CASERRA_AUTOMATION_TIMEOUT_MS ?? 10 * 60 * 1000);
   const child = spawn(bin, scopedPlaywrightArgs(linked), {
     cwd: automationDir(),
-    env: process.env,
+    env: { ...process.env, CASERRA_JOB_DIR: jobArtifactsDir(automationRunIdNum) },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const logStream = createWriteStream(automationLogPath(automationRunIdNum), { flags: "a" });

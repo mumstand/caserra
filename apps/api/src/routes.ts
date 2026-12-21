@@ -529,9 +529,14 @@ export function registerRoutes(app: FastifyInstance): void {
     const results = db
       .prepare("SELECT * FROM results WHERE run_id = ? ORDER BY id")
       .all(Number(req.params.id)) as { id: number; status: ResultStatus }[];
+    // Attachment counts scoped to this run only (ARCH-07).
     const counts = db
-      .prepare("SELECT result_id, COUNT(*) AS n FROM attachments GROUP BY result_id")
-      .all() as { result_id: number; n: number }[];
+      .prepare(
+        `SELECT a.result_id, COUNT(*) AS n FROM attachments a
+           JOIN results r ON r.id = a.result_id
+          WHERE r.run_id = ? GROUP BY a.result_id`,
+      )
+      .all(Number(req.params.id)) as { result_id: number; n: number }[];
     const countByResult = new Map(counts.map((c) => [c.result_id, c.n]));
     const resultsWithCounts = results.map((r) => ({
       ...r,
@@ -539,13 +544,36 @@ export function registerRoutes(app: FastifyInstance): void {
     }));
     // The run's own copy of its cases, as they were when it started.
     const cases = listRunCases(db, run.id).map(parseRunCaseSteps);
+    // The automation job that owns this run, if any: process status,
+    // mapping counts, and evidence completeness stay visible next to
+    // the summary (ARCH-04/05).
+    const automation =
+      db.prepare("SELECT * FROM automation_runs WHERE run_id = ?").get(run.id) ?? null;
     return {
       ...run,
       summary: summarizeResults(results, cases.length),
       cases,
       results: resultsWithCounts,
+      automation,
     };
   });
+
+  // All evidence metadata for a run in one request (ARCH-07): the UI
+  // must not fetch attachments result by result.
+  app.get(
+    "/api/runs/:id/attachments",
+    async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+      const run = db.prepare("SELECT id FROM runs WHERE id = ?").get(Number(req.params.id));
+      if (!run) return notFound(reply, "Run");
+      return db
+        .prepare(
+          `SELECT a.id, a.result_id, a.filename, a.mime_type, a.size, a.created_at
+             FROM attachments a JOIN results r ON r.id = a.result_id
+            WHERE r.run_id = ? ORDER BY a.id`,
+        )
+        .all(Number(req.params.id));
+    },
+  );
 
   app.patch(
     "/api/runs/:id",

@@ -91,9 +91,14 @@ export interface Run {
 export interface AutomationRun {
   id: number;
   suite_id: number;
-  run_id: number | null;
+  run_id: number;
   status: "in_progress" | "completed" | "failed";
   error: string;
+  mapped_count: number;
+  missing_count: number;
+  unmatched_count: number;
+  ambiguous_count: number;
+  evidence_error: string;
   created_at: string;
   finished_at: string | null;
 }
@@ -125,6 +130,7 @@ export interface RunDetail extends Run {
   summary: RunSummary;
   cases: RunCase[];
   results: RunResult[];
+  automation: AutomationRun | null;
 }
 
 async function upload<T>(path: string, file: File): Promise<T> {
@@ -202,6 +208,8 @@ export const api = {
     }),
   listAttachments: (resultId: number) =>
     request<Attachment[]>(`/api/results/${resultId}/attachments`),
+  listRunAttachments: (runId: number) =>
+    request<Attachment[]>(`/api/runs/${runId}/attachments`),
   startAutomationRun: (suiteId: number) =>
     request<{ automation_run_id: number; run_id: number; status: "in_progress" }>(
       `/api/suites/${suiteId}/automation-run`,
