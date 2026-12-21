@@ -395,6 +395,17 @@ function SuiteView({
       <h2>Test cases</h2>
       {error && <div className="error">{error}</div>}
       {cases.length === 0 && <p className="muted">No test cases in this suite yet.</p>}
+      {cases.length > 0 && (
+        <p className="row export-links">
+          Export cases:
+          <a className="button-link" href={api.suiteCasesExportUrl(suiteId, "csv")} download>
+            CSV (Excel, Google Sheets)
+          </a>
+          <a className="button-link" href={api.suiteCasesExportUrl(suiteId, "json")} download>
+            JSON
+          </a>
+        </p>
+      )}
       {cases.map((c, i) => (
         <div className="card" key={c.id}>
           <h3>
@@ -743,6 +754,15 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
         <span>Skipped: {summary.skipped}</span>
         <span>Untested: {summary.untested}</span>
       </div>
+      <p className="row export-links">
+        Export results:
+        <a className="button-link" href={api.runResultsExportUrl(detail.id, "csv")} download>
+          CSV (Excel, Google Sheets)
+        </a>
+        <a className="button-link" href={api.runResultsExportUrl(detail.id, "json")} download>
+          JSON
+        </a>
+      </p>
       {detail.cases.map((c) => {
         const result = resultFor(c.test_case_id);
         const caseId = c.test_case_id;

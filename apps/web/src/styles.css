@@ -71,6 +71,19 @@ button.secondary {
   color: #1c2333;
 }
 
+a.button-link {
+  background: #e2e8f0;
+  color: #1c2333;
+  border-radius: 6px;
+  padding: 7px 14px;
+  font-size: 14px;
+  text-decoration: none;
+}
+
+.export-links {
+  font-size: 14px;
+}
+
 button:disabled {
   opacity: 0.5;
   cursor: default;

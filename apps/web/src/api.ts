@@ -59,6 +59,8 @@ export interface RunSummary {
   untested: number;
 }
 
+export type ExportFormat = "csv" | "json";
+
 export type ResultStatus = "passed" | "failed" | "blocked" | "skipped";
 
 export interface RunResult {
@@ -225,4 +227,9 @@ export const api = {
     request<void>(`/api/attachments/${id}`, { method: "DELETE" }),
   attachmentDownloadUrl: (id: number) =>
     `${API_BASE}/api/attachments/${id}/download`,
+  /** Download links for a suite's cases and a run's results. */
+  suiteCasesExportUrl: (suiteId: number, format: ExportFormat) =>
+    `${API_BASE}/api/suites/${suiteId}/cases/export?format=${format}`,
+  runResultsExportUrl: (runId: number, format: ExportFormat) =>
+    `${API_BASE}/api/runs/${runId}/export?format=${format}`,
 };

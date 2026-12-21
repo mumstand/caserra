@@ -193,6 +193,11 @@ result changes in the UI, and its summary is the release record: for
 example total 3, passed 2, failed 1, blocked 0, skipped 0, untested 0
 means one checkout case still needs a fix or a retest in a new run.
 
+To share the result outside Caserra, click **CSV (Excel, Google
+Sheets)** next to *Export results* on the run page: one row per case
+with its status, note and evidence file names. The suite page has the
+same buttons for the test cases themselves.
+
 Retesting is a new run, not an edit of the old one. Start
 `Release 1.4 regression — retest`, record the fixed case there, and the
 two runs together show the history.

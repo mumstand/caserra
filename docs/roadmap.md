@@ -43,7 +43,9 @@ checklist. Each milestone ships something a tester can actually use.
 
 - Authentication, multi-user accounts, and multi-team permissions and
   roles. The API binds to `127.0.0.1` by default; keep it local.
-- CSV import/export and a per-case history view (see M4).
+- CSV import and a per-case history view (see M4). Export is in:
+  a suite's cases and a run's results download as CSV or JSON
+  ([API](api.md#export-to-a-spreadsheet)).
 - Hosted cloud offering.
 - AI-generated test cases. (That may come later, as an optional helper,
   never as a replacement for a tester reading the case.)
