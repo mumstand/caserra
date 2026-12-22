@@ -3,16 +3,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
+import { dropTestDb, openTestDb } from "./testDb.js";
 
-// Run history and result notes. The API reads CASERRA_DB when getDb()
-// first runs, so point it at a throwaway file before importing routes.
+// Run history and result notes.
 let app: FastifyInstance;
 let dir: string;
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "caserra-runs-test-"));
-  process.env.CASERRA_DB = join(dir, "test.db");
   process.env.CASERRA_UPLOADS_DIR = join(dir, "uploads");
+  await openTestDb();
   const Fastify = (await import("fastify")).default;
   const multipart = (await import("@fastify/multipart")).default;
   const { registerRoutes } = await import("../routes.js");
@@ -24,8 +24,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app.close();
-  const { closeDb } = await import("../db.js");
-  closeDb();
+  await dropTestDb();
   rmSync(dir, { recursive: true, force: true });
 });
 

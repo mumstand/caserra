@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
+import type { Db } from "../db.js";
+import { dropTestDb, openTestDb } from "./testDb.js";
 
 // Regression tests for the architecture QA review (21 Dec 2026):
 // ARCH-01 per-job artifacts, ARCH-03 setup failure lock, ARCH-04/05
@@ -10,7 +12,7 @@ import type { FastifyInstance } from "fastify";
 // ARCH-07 batch attachment loading.
 let app: FastifyInstance;
 let dir: string;
-let db: import("node:sqlite").DatabaseSync;
+let db: Db;
 let originalCwd: string;
 
 beforeAll(async () => {
@@ -21,24 +23,21 @@ beforeAll(async () => {
   // folder already existed).
   originalCwd = process.cwd();
   process.chdir(dir);
-  process.env.CASERRA_DB = join(dir, "test.db");
   process.env.CASERRA_UPLOADS_DIR = join(dir, "uploads");
+  db = await openTestDb();
   const Fastify = (await import("fastify")).default;
   const multipart = (await import("@fastify/multipart")).default;
   const { registerRoutes } = await import("../routes.js");
   const { MAX_ATTACHMENT_BYTES } = await import("../uploads.js");
-  const { getDb } = await import("../db.js");
   app = Fastify();
   await app.register(multipart, { limits: { fileSize: MAX_ATTACHMENT_BYTES } });
   registerRoutes(app);
   await app.ready();
-  db = getDb();
 });
 
 afterAll(async () => {
   await app.close();
-  const { closeDb } = await import("../db.js");
-  closeDb();
+  await dropTestDb();
   process.chdir(originalCwd);
   rmSync(dir, { recursive: true, force: true });
 });
@@ -66,14 +65,16 @@ async function setupLinkedSuite(name: string) {
 /** Create run + snapshot + job rows the way startAutomationRun does. */
 async function createJob(suiteId: number) {
   const { snapshotRunCases } = await import("../runCases.js");
-  const { lastInsertRowid: runId } = db
-    .prepare("INSERT INTO runs (suite_id, name) VALUES (?, 'Job run')")
-    .run(suiteId);
-  snapshotRunCases(db, Number(runId), suiteId);
-  const { lastInsertRowid: jobId } = db
-    .prepare("INSERT INTO automation_runs (suite_id, run_id, status) VALUES (?, ?, 'in_progress')")
-    .run(suiteId, Number(runId));
-  return { runId: Number(runId), jobId: Number(jobId) };
+  const { id: runId } = (await db.get<{ id: number }>(
+    "INSERT INTO runs (suite_id, name) VALUES ($1, 'Job run') RETURNING id",
+    [suiteId],
+  ))!;
+  await snapshotRunCases(db, runId, suiteId);
+  const { id: jobId } = (await db.get<{ id: number }>(
+    "INSERT INTO automation_runs (suite_id, run_id, status) VALUES ($1, $2, 'in_progress') RETURNING id",
+    [suiteId, runId],
+  ))!;
+  return { runId, jobId };
 }
 
 function reportJson(title: string, status: string) {
@@ -95,15 +96,18 @@ function reportJson(title: string, status: string) {
   });
 }
 
-function jobRow(jobId: number) {
-  return db.prepare("SELECT * FROM automation_runs WHERE id = ?").get(jobId) as {
+async function jobRow(jobId: number) {
+  return (await db.get<{
     status: string;
     error: string;
     mapped_count: number;
     missing_count: number;
     unmatched_count: number;
     evidence_error: string;
-  };
+  }>(
+    "SELECT * FROM automation_runs WHERE id = $1",
+    [jobId],
+  ))!;
 }
 
 describe("ARCH-01: per-job artifacts", () => {
@@ -115,9 +119,9 @@ describe("ARCH-01: per-job artifacts", () => {
     const a = await createJob(suiteId);
     mkdirSync(jobArtifactsDir(a.jobId), { recursive: true });
     writeFileSync(join(jobArtifactsDir(a.jobId), "report.json"), reportJson("sample test", "passed"));
-    finishRun(db, a.jobId, a.runId, 0);
-    expect(jobRow(a.jobId).status).toBe("completed");
-    expect(jobRow(a.jobId).mapped_count).toBe(1);
+    await finishRun(db, a.jobId, a.runId, 0);
+    expect((await jobRow(a.jobId)).status).toBe("completed");
+    expect((await jobRow(a.jobId)).mapped_count).toBe(1);
 
     // A stale report also sits in the old shared location.
     const shared = join(automationDir(), "test-results", "report.json");
@@ -127,11 +131,11 @@ describe("ARCH-01: per-job artifacts", () => {
     // Job B exits non-zero without writing its own report.
     const b = await createJob(suiteId);
     mkdirSync(jobArtifactsDir(b.jobId), { recursive: true });
-    finishRun(db, b.jobId, b.runId, 1);
-    const jobB = jobRow(b.jobId);
+    await finishRun(db, b.jobId, b.runId, 1);
+    const jobB = await jobRow(b.jobId);
     expect(jobB.status).toBe("failed");
     expect(jobB.mapped_count).toBe(0);
-    const results = db.prepare("SELECT * FROM results WHERE run_id = ?").all(b.runId);
+    const results = await db.all("SELECT * FROM results WHERE run_id = $1", [b.runId]);
     expect(results).toHaveLength(0);
 
     rmSync(jobArtifactsDir(a.jobId), { recursive: true, force: true });
@@ -145,8 +149,8 @@ describe("ARCH-01: per-job artifacts", () => {
     const job = await createJob(suiteId);
     mkdirSync(jobArtifactsDir(job.jobId), { recursive: true });
     writeFileSync(join(jobArtifactsDir(job.jobId), "report.json"), reportJson("sample test", "failed"));
-    finishRun(db, job.jobId, job.runId, 1);
-    expect(jobRow(job.jobId).status).toBe("completed");
+    await finishRun(db, job.jobId, job.runId, 1);
+    expect((await jobRow(job.jobId)).status).toBe("completed");
     const detail = JSON.parse(
       (await app.inject({ method: "GET", url: `/api/runs/${job.runId}` })).body,
     );
@@ -163,8 +167,8 @@ describe("ARCH-04/05: job-level status", () => {
     const job = await createJob(suiteId);
     mkdirSync(jobArtifactsDir(job.jobId), { recursive: true });
     writeFileSync(join(jobArtifactsDir(job.jobId), "report.json"), reportJson("other title", "passed"));
-    finishRun(db, job.jobId, job.runId, 0);
-    const row = jobRow(job.jobId);
+    await finishRun(db, job.jobId, job.runId, 0);
+    const row = await jobRow(job.jobId);
     expect(row.status).toBe("completed");
     expect(row.mapped_count).toBe(0);
     expect(row.unmatched_count).toBe(1);
@@ -190,12 +194,12 @@ describe("ARCH-04/05: job-level status", () => {
     const previousCwd = process.cwd();
     process.chdir(workDir);
     try {
-      finishRun(db, job.jobId, job.runId, 0);
+      await finishRun(db, job.jobId, job.runId, 0);
     } finally {
       process.chdir(previousCwd);
       rmSync(workDir, { recursive: true, force: true });
     }
-    const row = jobRow(job.jobId);
+    const row = await jobRow(job.jobId);
     expect(row.status).toBe("completed");
     expect(row.mapped_count).toBe(1);
     expect(row.evidence_error).toContain("job log");
@@ -216,11 +220,11 @@ describe("ARCH-04/05: job-level status", () => {
     writeFileSync(blocker, "not a directory");
     process.env.CASERRA_UPLOADS_DIR = join(blocker, "uploads");
     try {
-      finishRun(db, job.jobId, job.runId, 0);
+      await finishRun(db, job.jobId, job.runId, 0);
     } finally {
       process.env.CASERRA_UPLOADS_DIR = join(dir, "uploads");
     }
-    const row = jobRow(job.jobId);
+    const row = await jobRow(job.jobId);
     expect(row.status).toBe("completed");
     expect(row.mapped_count).toBe(1);
     expect(row.evidence_error).toContain("playwright-stdout.log");
@@ -243,14 +247,17 @@ describe("ARCH-03: setup failure does not wedge the runner", () => {
     const previousCwd = process.cwd();
     process.chdir(workDir);
     try {
-      const { automationRunId, runId } = startAutomationRun(db, suiteId);
-      expect(jobRow(automationRunId).status).toBe("failed");
-      expect(jobRow(automationRunId).error).toContain("prepare automation storage");
-      const run = db.prepare("SELECT status FROM runs WHERE id = ?").get(runId) as {
+      const { automationRunId, runId } = (await startAutomationRun(db, suiteId))!;
+      expect((await jobRow(automationRunId)).status).toBe("failed");
+      expect((await jobRow(automationRunId)).error).toContain("prepare automation storage");
+      const run = (await db.get<{
         status: string;
-      };
+      }>(
+        "SELECT status FROM runs WHERE id = $1",
+        [runId],
+      ))!;
       expect(run.status).toBe("completed");
-      expect(isAutomationRunning(db)).toBe(false);
+      expect(await isAutomationRunning(db)).toBe(false);
     } finally {
       process.chdir(previousCwd);
       rmSync(workDir, { recursive: true, force: true });
@@ -262,31 +269,24 @@ describe("ARCH-06: schema constraints", () => {
   it("rejects orphan/duplicate jobs and results outside the snapshot (AT-12)", async () => {
     const { suiteId, caseId } = await setupLinkedSuite("Schema");
     const job = await createJob(suiteId);
-    expect(() =>
-      db
-        .prepare("INSERT INTO automation_runs (suite_id, run_id, status) VALUES (?, NULL, 'failed')")
-        .run(suiteId),
-    ).toThrow();
-    expect(() =>
-      db
-        .prepare(
-          "INSERT INTO automation_runs (suite_id, run_id, status) VALUES (?, ?, 'failed')",
-        )
-        .run(suiteId, job.runId),
-    ).toThrow();
+    const insertJob =
+      "INSERT INTO automation_runs (suite_id, run_id, status) VALUES ($1, $2, 'failed')";
+    await expect(db.run(insertJob, [suiteId, null])).rejects.toThrow(/not-null/);
+    await expect(db.run(insertJob, [suiteId, job.runId])).rejects.toThrow(/unique/);
     // A case created after the run started is not in its snapshot.
     const late = JSON.parse(
       (await post(`/api/suites/${suiteId}/cases`, { title: "Late case", steps: [] })).body,
     );
-    expect(() =>
-      db
-        .prepare("INSERT INTO results (run_id, test_case_id, status) VALUES (?, ?, 'passed')")
-        .run(job.runId, late.id),
-    ).toThrow();
+    await expect(
+      db.run("INSERT INTO results (run_id, test_case_id, status) VALUES ($1, $2, 'passed')", [
+        job.runId,
+        late.id,
+      ]),
+    ).rejects.toThrow(/foreign key/);
     // The snapshot case itself is accepted.
-    db.prepare("INSERT INTO results (run_id, test_case_id, status) VALUES (?, ?, 'passed')").run(
-      job.runId,
-      caseId,
+    await db.run(
+      "INSERT INTO results (run_id, test_case_id, status) VALUES ($1, $2, 'passed')",
+      [job.runId, caseId],
     );
   });
 });

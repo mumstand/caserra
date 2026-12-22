@@ -18,14 +18,16 @@ Caserra is for small QA teams, so small contributions count.
 
 ## Development
 
-Requires Node.js 22 or later. From the repository root:
+Requires Node.js 22 or later and PostgreSQL (the first command starts it
+in Docker). From the repository root:
 
 ```sh
+docker compose up -d db
 npm install
 npm run seed     # demo data (skips if the database already has a project)
 npm run dev:api  # API on http://127.0.0.1:3001
 npm run dev:web  # web UI on http://localhost:5173 (another terminal)
-npm run test     # API unit tests (Vitest)
+npm run test     # API tests (Vitest, against PostgreSQL)
 npm run build    # build the API and the web app
 ```
 
@@ -35,6 +37,10 @@ touched.
 
 ## Code style
 
+- Database: plain SQL through `apps/api/src/db.ts`. A check and the write
+  that depends on it belong in one `db.tx()`. Change the schema with a new
+  numbered file in `apps/api/migrations/`, listed in `db.ts`; never edit a
+  released one.
 - TypeScript throughout; keep functions short and named for what they do.
 - Write error messages a tired tester can act on: what failed, where,
   and what to do next.

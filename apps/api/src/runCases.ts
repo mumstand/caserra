@@ -1,8 +1,8 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { Db, Queries } from "./db.js";
 
 /**
- * A run's own copy of its test cases, taken when the run is created
- * (migration 005). Run pages, summaries, result recording and automation
+ * A run's own copy of its test cases, taken when the run is
+ * created. Run pages, summaries, result recording and automation
  * mapping all read this copy, so editing, moving or archiving a case
  * later never rewrites a past run.
  */
@@ -10,7 +10,7 @@ export interface RunCaseRow {
   id: number;
   run_id: number;
   test_case_id: number;
-  /** The case's readable ID, such as "CHK-12" (migration 007). */
+  /** The case's readable ID, such as "CHK-12". */
   case_key: string;
   case_version: number;
   title: string;
@@ -26,56 +26,59 @@ export interface RunCaseRow {
 }
 
 /** Copy every active (not archived) case of the suite into the run. */
-export function snapshotRunCases(db: DatabaseSync, runId: number, suiteId: number): number {
-  const { changes } = db
-    .prepare(
-      `INSERT OR IGNORE INTO run_cases
-         (run_id, test_case_id, case_key, case_version, title, description, priority,
-          preconditions, steps, expected_result, requirement_link, automation_spec,
-          automation_title, sort_order)
-       SELECT ?, id, case_key, version, title, description, priority, preconditions,
-              steps, expected_result, requirement_link, automation_spec, automation_title,
-              sort_order
-         FROM test_cases
-        WHERE suite_id = ? AND archived_at IS NULL`,
-    )
-    .run(runId, suiteId);
-  return Number(changes);
+export async function snapshotRunCases(
+  tx: Queries,
+  runId: number,
+  suiteId: number,
+): Promise<number> {
+  return tx.run(
+    `INSERT INTO run_cases
+       (run_id, test_case_id, case_key, case_version, title, description, priority,
+        preconditions, steps, expected_result, requirement_link, automation_spec,
+        automation_title, sort_order)
+     SELECT $1::int, id, case_key, version, title, description, priority, preconditions,
+            steps, expected_result, requirement_link, automation_spec, automation_title,
+            sort_order
+       FROM test_cases
+      WHERE suite_id = $2 AND archived_at IS NULL
+      ORDER BY sort_order, id`,
+    [runId, suiteId],
+  );
 }
 
 /** Create a run and its case snapshot in one transaction. */
-export function createRunWithSnapshot(
-  db: DatabaseSync,
+export async function createRunWithSnapshot(
+  db: Db,
   suiteId: number,
   name: string,
-): number {
-  db.exec("BEGIN");
-  try {
-    const { lastInsertRowid } = db
-      .prepare("INSERT INTO runs (suite_id, name) VALUES (?, ?)")
-      .run(suiteId, name);
-    const runId = Number(lastInsertRowid);
-    snapshotRunCases(db, runId, suiteId);
-    db.exec("COMMIT");
-    return runId;
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
+): Promise<number> {
+  return db.tx(async (tx) => {
+    const run = await tx.get<{ id: number }>(
+      "INSERT INTO runs (suite_id, name) VALUES ($1, $2) RETURNING id",
+      [suiteId, name],
+    );
+    await snapshotRunCases(tx, run!.id, suiteId);
+    return run!.id;
+  });
 }
 
-export function listRunCases(db: DatabaseSync, runId: number): RunCaseRow[] {
-  return db
-    .prepare("SELECT * FROM run_cases WHERE run_id = ? ORDER BY sort_order, id")
-    .all(runId) as unknown as RunCaseRow[];
-}
-
-export function runHasCase(db: DatabaseSync, runId: number, testCaseId: number): boolean {
-  return (
-    db
-      .prepare("SELECT 1 FROM run_cases WHERE run_id = ? AND test_case_id = ?")
-      .get(runId, testCaseId) !== undefined
+export async function listRunCases(db: Queries, runId: number): Promise<RunCaseRow[]> {
+  return db.all<RunCaseRow>(
+    "SELECT * FROM run_cases WHERE run_id = $1 ORDER BY sort_order, id",
+    [runId],
   );
+}
+
+export async function runHasCase(
+  db: Queries,
+  runId: number,
+  testCaseId: number,
+): Promise<boolean> {
+  const row = await db.get("SELECT 1 FROM run_cases WHERE run_id = $1 AND test_case_id = $2", [
+    runId,
+    testCaseId,
+  ]);
+  return row !== undefined;
 }
 
 export function parseRunCaseSteps(row: RunCaseRow) {

@@ -136,7 +136,7 @@ core is proven.
 4. **A completed run is a record.** Past runs keep their own copy of each
    case as it was when the run started; later edits, moves, or deletes
    never rewrite history.
-5. **Small and readable.** TypeScript throughout, SQLite storage, no
+5. **Small and readable.** TypeScript throughout, PostgreSQL storage, no
    native modules to compile, a codebase that fits in one head.
 6. **Scriptable.** Everything the UI does goes through the public JSON
    API, so teams can automate around Caserra instead of clicking.
@@ -289,20 +289,20 @@ core is proven.
 ### 7.7 Deployment and data
 
 - **FR-28 (Shipped).** One-command Docker setup (`docker compose up
-  --build`): one container, API and web UI on one port, Chromium
+  --build`): Caserra plus PostgreSQL, API and web UI on one port, Chromium
   included, demo seeded on first start (`CASERRA_SEED=0` for empty),
-  data in a named volume, port published on loopback by default,
+  data in named volumes, ports published on loopback by default,
   non-root user, healthcheck.
 - **FR-29 (Shipped).** From-source setup with Node.js 22+: install, seed,
   run API and web dev servers; production build served by the API
   process itself.
-- **FR-30 (Shipped).** All state is local files: one SQLite database,
-  evidence uploads, automation logs. Backup is copying the database and
-  uploads together while stopped.
+- **FR-30 (Shipped).** All state stays on the team's machine: one
+  PostgreSQL database, evidence uploads, automation logs. Backup and
+  restore of database and uploads together is documented.
 - **FR-31 (Required for v0.1).** The CI workflow is active on the
   repository (tests plus multi-arch image build) and the published
-  GHCR image is pullable by the public, so the documented
-  `docker run ghcr.io/mumstand/caserra` route works without a clone.
+  GHCR image is pullable by the public, so a Compose file can use it
+  without a clone.
   Today the workflow file still has to be added by the repository owner
   (the automation integration cannot write workflow files), and the
   image has not yet been built by a real Docker daemon in CI.
@@ -338,7 +338,7 @@ core is proven.
 
 ## 9. Data model
 
-SQLite, migrations applied once and tracked in `schema_migrations`:
+PostgreSQL, migrations applied once and tracked in `schema_migrations`:
 
 - `projects` — id, name, description, timestamps.
 - `suites` — belongs to a project.
@@ -478,7 +478,7 @@ blocked and untested rates use total.
 | Playwright/Chromium makes the image large | Slow first pull | Accepted deliberately: automation working out of the box is the differentiator; document the size honestly once measured in CI |
 | Scope creep toward enterprise test management | Loses the small-team simplicity that is the point | Non-goals in §3; every feature must serve one small team first |
 | Single maintainer | Bus factor, slow responses | Small readable codebase, CONTRIBUTING guide, issues labelled for newcomers |
-| SQLite limits under many concurrent writers | Contention if a big team shares one instance | Positioned for one small team; revisit only with evidence |
+| PostgreSQL is a second service to run | Harder first install than a single file | Compose starts and connects it; clear messages when it is unreachable |
 
 ## 14. Open questions
 

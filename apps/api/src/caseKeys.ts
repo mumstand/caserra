@@ -1,7 +1,7 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { Queries } from "./db.js";
 
 /**
- * Readable test case IDs (migration 007).
+ * Readable test case IDs.
  *
  * Every project has a short key such as "CHK", and every test case gets
  * an ID made of that key and a number counted per project: CHK-1, CHK-2,
@@ -65,20 +65,17 @@ export function uniqueProjectKey(base: string, taken: Set<string>): string {
   }
 }
 
-function takenProjectKeys(db: DatabaseSync): Set<string> {
-  const rows = db
-    .prepare("SELECT key FROM projects WHERE key IS NOT NULL")
-    .all() as unknown as { key: string }[];
+async function takenProjectKeys(db: Queries): Promise<Set<string>> {
+  const rows = await db.all<{ key: string }>("SELECT key FROM projects");
   return new Set(rows.map((r) => r.key));
 }
 
-export function projectKeyTaken(db: DatabaseSync, key: string): boolean {
-  return db.prepare("SELECT 1 FROM projects WHERE key = ?").get(key) !== undefined;
-}
-
-/** A free key derived from the project name. */
-export function suggestProjectKey(db: DatabaseSync, name: string): string {
-  return uniqueProjectKey(deriveProjectKey(name), takenProjectKeys(db));
+/**
+ * A free key derived from the project name. Call in the transaction that
+ * inserts the project, after lockAuthoring(), so it is still free then.
+ */
+export async function suggestProjectKey(tx: Queries, name: string): Promise<string> {
+  return uniqueProjectKey(deriveProjectKey(name), await takenProjectKeys(tx));
 }
 
 /**
@@ -86,67 +83,13 @@ export function suggestProjectKey(db: DatabaseSync, name: string): string {
  * return it. Call inside the same transaction as the INSERT of the case,
  * so a failed insert does not use up a number.
  */
-export function allocateCaseKey(db: DatabaseSync, suiteId: number): string {
-  const row = db
-    .prepare(
-      `UPDATE projects SET next_case_number = next_case_number + 1
-        WHERE id = (SELECT project_id FROM suites WHERE id = ?)
-        RETURNING key, next_case_number - 1 AS number`,
-    )
-    .get(suiteId) as { key: string | null; number: number } | undefined;
-  if (!row || !row.key) {
-    throw new Error(`Suite ${suiteId} has no project with a key; cannot assign a case ID`);
-  }
-  return `${row.key}-${row.number}`;
-}
-
-/**
- * Migration 007 step that SQL alone cannot do: give every existing
- * project a key derived from its name, then number its cases (archived
- * ones too, so their IDs are never handed out again) in the order they
- * were created, and copy the IDs into existing run snapshots.
- */
-export function backfillCaseKeys(db: DatabaseSync): void {
-  const projects = db
-    .prepare("SELECT id, name, key FROM projects ORDER BY id")
-    .all() as unknown as { id: number; name: string; key: string | null }[];
-  const taken = new Set(projects.flatMap((p) => (p.key ? [p.key] : [])));
-  for (const p of projects) {
-    if (p.key) continue;
-    const key = uniqueProjectKey(deriveProjectKey(p.name), taken);
-    taken.add(key);
-    db.prepare("UPDATE projects SET key = ? WHERE id = ?").run(key, p.id);
-    p.key = key;
-  }
-  for (const p of projects) {
-    const cases = db
-      .prepare(
-        `SELECT c.id FROM test_cases c JOIN suites s ON s.id = c.suite_id
-          WHERE s.project_id = ? AND c.case_key IS NULL
-          ORDER BY c.id`,
-      )
-      .all(p.id) as unknown as { id: number }[];
-    const start = (
-      db.prepare("SELECT next_case_number AS n FROM projects WHERE id = ?").get(p.id) as {
-        n: number;
-      }
-    ).n;
-    let n = start;
-    for (const c of cases) {
-      db.prepare("UPDATE test_cases SET case_key = ? WHERE id = ?").run(`${p.key}-${n}`, c.id);
-      n++;
-    }
-    db.prepare("UPDATE projects SET next_case_number = ? WHERE id = ?").run(n, p.id);
-  }
-  db.exec(
-    `UPDATE run_cases
-        SET case_key = COALESCE((SELECT case_key FROM test_cases WHERE id = run_cases.test_case_id), '')
-      WHERE case_key = ''`,
+export async function allocateCaseKey(tx: Queries, suiteId: number): Promise<string> {
+  const row = await tx.get<{ key: string; number: number }>(
+    `UPDATE projects SET next_case_number = next_case_number + 1
+      WHERE id = (SELECT project_id FROM suites WHERE id = $1)
+      RETURNING key, next_case_number - 1 AS number`,
+    [suiteId],
   );
-  const missing = (
-    db.prepare("SELECT COUNT(*) AS n FROM test_cases WHERE case_key IS NULL").get() as { n: number }
-  ).n;
-  if (missing > 0) {
-    throw new Error(`${missing} test case(s) could not be given an ID; nothing was changed.`);
-  }
+  if (!row) throw new Error(`Suite ${suiteId} has no project; cannot assign a case ID`);
+  return `${row.key}-${row.number}`;
 }

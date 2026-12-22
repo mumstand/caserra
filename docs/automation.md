@@ -134,19 +134,21 @@ polling the first. The timeout is `CASERRA_AUTOMATION_TIMEOUT_MS`
 
 The Docker image includes Chromium, so the demo suite's automation run
 works in the container with no extra setup. To run your own specs,
-mount them over the bundled spec folder and restart the container:
+mount them over the bundled spec folder. Add the second line under
+`volumes` of the `caserra` service in `compose.yaml`, then run
+`docker compose up -d`:
 
-```sh
-docker run --rm -p 127.0.0.1:3001:3001 -v caserra-data:/data \
-  -v "$PWD/my-specs:/app/apps/automation/specs:ro" \
-  ghcr.io/mumstand/caserra
+```yaml
+    volumes:
+      - caserra-data:/data
+      - ./my-specs:/app/apps/automation/specs:ro
 ```
 
 The same rules apply: only the suite's linked specs and titles execute,
 and results map onto cases by exact spec path + test title. Specs
 run inside the container, so a spec that tests an app on your host
 machine should address it as `host.docker.internal` (on Linux, add
-`--add-host=host.docker.internal:host-gateway`), not `127.0.0.1` —
+`extra_hosts: ["host.docker.internal:host-gateway"]` to the service), not `127.0.0.1` —
 that is the container itself.
 
 ## Safety
@@ -177,6 +179,7 @@ no authentication yet, so anyone who can reach the API can start a run.
   finish. If the API was restarted mid-run, the stale run is marked
   `failed` on the next API start, which unblocks the runner.
 - **Tests pass by hand but fail from Caserra.** The runner inherits the
-  API process environment, not your shell's. Export variables such as
+  API process environment (without `CASERRA_DATABASE_URL`), not your
+  shell's. Export variables such as
   `SHOP_URL` in the terminal that starts `npm run dev:api`, or give the
   spec a sensible default as in the example above.

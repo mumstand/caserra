@@ -3,22 +3,19 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import type { DatabaseSync } from "node:sqlite";
+import type { Db } from "../db.js";
+import { dropTestDb, openTestDb } from "./testDb.js";
 import { mapReportToCases, parsePlaywrightReport } from "../runner.js";
 
-// The API reads CASERRA_DB when getDb() first runs, so point it at a
-// throwaway file before importing the routes module.
 let app: FastifyInstance;
 let dir: string;
-let db: DatabaseSync;
+let db: Db;
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "caserra-m4-test-"));
-  process.env.CASERRA_DB = join(dir, "test.db");
+  db = await openTestDb();
   const Fastify = (await import("fastify")).default;
   const { registerRoutes } = await import("../routes.js");
-  const dbModule = await import("../db.js");
-  db = dbModule.getDb();
   app = Fastify();
   registerRoutes(app);
   await app.ready();
@@ -26,8 +23,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app.close();
-  const { closeDb } = await import("../db.js");
-  closeDb();
+  await dropTestDb();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -183,12 +179,14 @@ describe("automation-run endpoints", () => {
     });
     // Drive the in-progress state through the automation_runs row directly
     // so no real browser is spawned.
-    const { lastInsertRowid: runId } = db
-      .prepare("INSERT INTO runs (suite_id, name) VALUES (?, 'Busy run')")
-      .run(suite.id);
-    db.prepare(
-      "INSERT INTO automation_runs (suite_id, run_id, status) VALUES (?, ?, 'in_progress')",
-    ).run(suite.id, Number(runId));
+    const { id: runId } = (await db.get<{ id: number }>(
+      "INSERT INTO runs (suite_id, name) VALUES ($1, 'Busy run') RETURNING id",
+      [suite.id],
+    ))!;
+    await db.run(
+      "INSERT INTO automation_runs (suite_id, run_id, status) VALUES ($1, $2, 'in_progress')",
+      [suite.id, runId],
+    );
     try {
       const conflict = await app.inject({
         method: "POST",
@@ -211,7 +209,7 @@ describe("automation-run endpoints", () => {
       });
       expect(missing.statusCode).toBe(404);
     } finally {
-      db.prepare("DELETE FROM automation_runs WHERE suite_id = ?").run(suite.id);
+      await db.run("DELETE FROM automation_runs WHERE suite_id = $1", [suite.id]);
     }
   });
 

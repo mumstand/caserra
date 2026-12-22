@@ -1,8 +1,15 @@
 # Caserra in one image: the API serves the built web UI on the same port,
 # and Chromium is included so automation runs work out of the box.
 #
+# It needs a PostgreSQL server next to it, so the normal way to run it is
+#
+#   docker compose up --build
+#
+# which starts both (see compose.yaml). To use your own server instead:
+#
 #   docker build -t caserra .
-#   docker run --rm -p 127.0.0.1:3001:3001 -v caserra-data:/data caserra
+#   docker run --rm -p 127.0.0.1:3001:3001 -v caserra-data:/data \
+#     -e CASERRA_DATABASE_URL=postgres://user:password@host:5432/caserra caserra
 #
 # Then open http://127.0.0.1:3001. The port is published on loopback
 # only in this example on purpose: Caserra has no authentication yet.
@@ -28,7 +35,6 @@ FROM node:22-bookworm-slim AS runtime
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3001 \
-    CASERRA_DB=/data/caserra.db \
     CASERRA_UPLOADS_DIR=/data/uploads \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
@@ -58,7 +64,7 @@ USER node
 VOLUME ["/data"]
 EXPOSE 3001
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3001)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
 ENTRYPOINT ["/app/docker-entrypoint.sh"]

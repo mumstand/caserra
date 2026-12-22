@@ -1,4 +1,4 @@
-import { getDb } from "./db.js";
+import { closeDb, openDb, type Queries } from "./db.js";
 import { snapshotRunCases } from "./runCases.js";
 import { allocateCaseKey } from "./caseKeys.js";
 
@@ -73,38 +73,34 @@ const DEMO_RESULTS: { caseIndex: number; status: string; note: string }[] = [
   { caseIndex: 3, status: "skipped", note: "Counts were checked by hand instead." },
 ];
 
-function main(): void {
-  const db = getDb();
-  const existing = db.prepare("SELECT COUNT(*) AS n FROM projects").get() as { n: number };
-  if (existing.n > 0) {
-    console.log("Database already has projects; skipping seed.");
-    return;
-  }
+async function seed(tx: Queries): Promise<string> {
+  const existing = await tx.get("SELECT 1 FROM projects LIMIT 1");
+  if (existing) return "Database already has projects; skipping seed.";
 
-  const { lastInsertRowid: projectId } = db
-    .prepare("INSERT INTO projects (name, description, key) VALUES (?, ?, ?)")
-    .run(
+  const project = await tx.get<{ id: number }>(
+    "INSERT INTO projects (name, description, key) VALUES ($1, $2, $3) RETURNING id",
+    [
       "Caserra Demo",
       "Example project that ships with Caserra so you can click through the app on day one.",
       "CAS",
-    );
-  const { lastInsertRowid: suiteId } = db
-    .prepare("INSERT INTO suites (project_id, name, description) VALUES (?, ?, ?)")
-    .run(projectId, "Smoke suite", "Core smoke checks for the demo project.");
+    ],
+  );
+  const suite = await tx.get<{ id: number }>(
+    "INSERT INTO suites (project_id, name, description) VALUES ($1, $2, $3) RETURNING id",
+    [project!.id, "Smoke suite", "Core smoke checks for the demo project."],
+  );
+  const suiteId = suite!.id;
 
   const caseIds: number[] = [];
-  for (let i = 0; i < DEMO_CASES.length; i++) {
-    const c = DEMO_CASES[i];
-    const { lastInsertRowid } = db
-      .prepare(
-        `INSERT INTO test_cases
-           (suite_id, case_key, title, description, priority, preconditions, steps,
-            expected_result, requirement_link, automation_spec, automation_title, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
+  for (const [i, c] of DEMO_CASES.entries()) {
+    const row = await tx.get<{ id: number }>(
+      `INSERT INTO test_cases
+         (suite_id, case_key, title, description, priority, preconditions, steps,
+          expected_result, requirement_link, automation_spec, automation_title, sort_order)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+      [
         suiteId,
-        allocateCaseKey(db, Number(suiteId)),
+        await allocateCaseKey(tx, suiteId),
         c.title,
         c.description,
         c.priority,
@@ -115,27 +111,37 @@ function main(): void {
         c.automation_spec,
         c.automation_title,
         i + 1,
-      );
-    caseIds.push(Number(lastInsertRowid));
+      ],
+    );
+    caseIds.push(row!.id);
   }
 
-  const { lastInsertRowid: runId } = db
-    .prepare("INSERT INTO runs (suite_id, name, status, completed_at) VALUES (?, ?, 'completed', datetime('now'))")
-    .run(suiteId, "Smoke run #1");
-  snapshotRunCases(db, Number(runId), Number(suiteId));
+  const run = await tx.get<{ id: number }>(
+    `INSERT INTO runs (suite_id, name, status, completed_at)
+     VALUES ($1, $2, 'completed', now()) RETURNING id`,
+    [suiteId, "Smoke run #1"],
+  );
+  await snapshotRunCases(tx, run!.id, suiteId);
   for (const r of DEMO_RESULTS) {
-    db.prepare("INSERT INTO results (run_id, test_case_id, status, note) VALUES (?, ?, ?, ?)").run(
-      runId,
-      caseIds[r.caseIndex],
-      r.status,
-      r.note,
+    await tx.run(
+      "INSERT INTO results (run_id, test_case_id, status, note) VALUES ($1, $2, $3, $4)",
+      [run!.id, caseIds[r.caseIndex], r.status, r.note],
     );
   }
 
-  console.log(
-    `Seeded project ${projectId} (Caserra Demo), suite ${suiteId} (Smoke suite), ` +
-      `${caseIds.length} test cases, and run ${runId} (Smoke run #1).`,
+  return (
+    `Seeded project ${project!.id} (Caserra Demo), suite ${suiteId} (Smoke suite), ` +
+    `${caseIds.length} test cases, and run ${run!.id} (Smoke run #1).`
   );
 }
 
-main();
+try {
+  const db = await openDb();
+  // One transaction: a seed that stops halfway leaves nothing behind.
+  console.log(await db.tx(seed));
+} catch (err) {
+  console.error((err as Error).message);
+  process.exitCode = 1;
+} finally {
+  await closeDb();
+}

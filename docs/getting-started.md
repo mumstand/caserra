@@ -6,9 +6,10 @@ your own.
 
 ## Option A: Docker
 
-The fastest way to try Caserra. The image contains the API, the web UI
-(served by the API on the same port), and Chromium for automation runs,
-and it seeds the demo project on first start.
+The fastest way to try Caserra. One command starts two containers: a
+PostgreSQL database, and Caserra itself with the API, the web UI (served
+by the API on the same port), and Chromium for automation runs. The demo
+project is seeded on first start.
 
 From a clone of this repository:
 
@@ -16,32 +17,33 @@ From a clone of this repository:
 docker compose up --build
 ```
 
-Or pull the prebuilt image CI publishes, no clone needed:
-
-```sh
-docker run --rm -p 127.0.0.1:3001:3001 -v caserra-data:/data \
-  ghcr.io/mumstand/caserra
-```
-
 Open <http://127.0.0.1:3001> and skip to [Tour the demo](#tour-the-demo).
 
 Good to know:
 
-- **Data persists** in the `caserra-data` volume (SQLite database,
-  evidence uploads, automation logs). `docker compose down` keeps it;
-  `docker compose down -v` deletes it.
-- **Empty start:** set `CASERRA_SEED=0` (in `compose.yaml`, or
-  `-e CASERRA_SEED=0` with `docker run`) to skip the demo project.
-- **Loopback only:** the examples publish the port on `127.0.0.1`
-  because Caserra has no authentication yet. Anyone who can reach the
-  port can read and change everything and start automation runs, so
+- **Data persists** in two volumes: `caserra-db` (the PostgreSQL
+  database) and `caserra-data` (evidence uploads, automation logs).
+  `docker compose down` keeps them; `docker compose down -v` deletes
+  them.
+- **Empty start:** set `CASERRA_SEED` to `"0"` in `compose.yaml` to skip
+  the demo project.
+- **Your own PostgreSQL:** run only the Caserra image and point it at
+  your server. The database must exist; Caserra creates its tables.
+
+  ```sh
+  docker build -t caserra:local .
+  docker run --rm -p 127.0.0.1:3001:3001 -v caserra-data:/data \
+    -e CASERRA_DATABASE_URL=postgres://user:password@host:5432/caserra \
+    caserra:local
+  ```
+- **Loopback only:** `compose.yaml` publishes the ports (3001 for
+  Caserra, 55432 for the database) on `127.0.0.1`
+  because Caserra has no authentication yet and the database password is
+  a fixed default. Anyone who can reach them can read and change everything and start automation runs, so
   think before publishing it more widely.
-- **Your own specs:** mount them over the bundled ones, for example
-  `-v "$PWD/my-specs:/app/apps/automation/specs:ro"`. See
-  [Automation](automation.md).
-- **Backup:** stop the container and copy the volume, or back up the
-  database file and uploads together as described under
-  [Data, backup, and safety](#data-backup-and-safety).
+- **Your own specs:** mount them over the bundled ones. See
+  [Automation](automation.md#automation-in-docker).
+- **Backup:** see [Back up and restore](#back-up-and-restore).
 
 ## Option B: from source
 
@@ -49,6 +51,7 @@ Good to know:
 
 - Node.js 22 or later (`node --version`)
 - npm (bundled with Node.js)
+- PostgreSQL: the Compose database below, or your own server
 - A browser for the web UI
 - Chromium for Playwright, only if you want automation runs
   (see [Automation](automation.md))
@@ -58,10 +61,15 @@ Good to know:
 From the repository root:
 
 ```sh
+docker compose up -d db   # PostgreSQL on 127.0.0.1:55432
 npm install
 npm run seed     # demo project, smoke suite, 4 test cases, one finished run
 npm run dev:api  # API on http://127.0.0.1:3001
 ```
+
+To use your own PostgreSQL server, skip the first command, create an
+empty database, and set `CASERRA_DATABASE_URL` for the seed and the API
+(see [Configuration](#configuration)).
 
 In a second terminal, also from the repository root:
 
@@ -222,7 +230,8 @@ The API reads these environment variables:
 | --- | --- | --- |
 | `PORT` | `3001` | API port |
 | `HOST` | `127.0.0.1` | API bind address |
-| `CASERRA_DB` | `data/caserra.db` under the API working directory (`apps/api/data/caserra.db` via the npm scripts) | SQLite database file |
+| `CASERRA_DATABASE_URL` | `postgres://caserra:caserra@127.0.0.1:55432/caserra` (the database `docker compose up -d db` starts) | PostgreSQL database |
+| `CASERRA_DB_PORT` | `55432` | Compose only: host port of the database |
 | `CASERRA_UPLOADS_DIR` | `data/uploads` under the API working directory | Evidence files on disk |
 | `CASERRA_AUTOMATION_TIMEOUT_MS` | `600000` (10 minutes) | Automation run timeout |
 | `CASERRA_WEB_DIST` | `apps/web/dist` | Built web UI the API serves at `/` when present |
@@ -233,15 +242,17 @@ The API reads these environment variables:
 Example: a throwaway database for trying things out.
 
 ```sh
-CASERRA_DB=/tmp/caserra-try.db npm run seed
-CASERRA_DB=/tmp/caserra-try.db npm run dev:api
+docker compose exec db createdb -U caserra caserra_try
+export CASERRA_DATABASE_URL=postgres://caserra:caserra@127.0.0.1:55432/caserra_try
+npm run seed
+npm run dev:api
 ```
 
 To build instead of running the dev servers:
 
 ```sh
 npm run build    # API (tsc) and web (tsc + vite build)
-npm run test     # API unit tests (Vitest)
+npm run test     # API tests (Vitest, against PostgreSQL)
 ```
 
 After `npm run build`, `npm run start:api` serves the web UI itself at
@@ -256,12 +267,10 @@ VITE_API_URL=http://127.0.0.1:3001 npm run build -w apps/web
 
 ## Data, backup, and safety
 
-- All state is local: the SQLite file, evidence files under the uploads
-  directory, and automation logs under `data/automation-logs/` next to
-  the API working directory. None of it is committed to git.
-- To back up, stop the API and copy the database file **and** the
-  uploads directory together; the database holds attachment metadata,
-  the files hold the bytes.
+- All state is in two places: the PostgreSQL database, and files on disk
+  (evidence under the uploads directory, automation logs under
+  `data/automation-logs/` next to the API working directory). None of it
+  is committed to git.
 - There is no authentication, no user accounts, and no permissions yet.
   Anyone who can reach the API can read and change everything, and an
   automation run executes Playwright specs from this repository on the
@@ -272,7 +281,58 @@ VITE_API_URL=http://127.0.0.1:3001 npm run build -w apps/web
   `CASERRA_ALLOWED_ORIGINS`, and only under the host names in
   `CASERRA_ALLOWED_HOSTS`. See [API](api.md#browser-requests).
 
+### Back up and restore
+
+Back up the database **and** the files together, with Caserra stopped:
+the database holds the names of evidence files, the disk holds their
+content. With Docker Compose, from the repository root:
+
+```sh
+mkdir caserra-backup
+docker compose stop caserra
+docker compose exec db pg_dump -U caserra -Fc -f /tmp/caserra.dump caserra
+docker compose cp db:/tmp/caserra.dump caserra-backup/caserra.dump
+docker compose cp caserra:/data caserra-backup/files
+docker compose start caserra
+```
+
+Use a new, empty folder for each backup. To restore, on the same machine
+or on a fresh clone. This **replaces** everything in the Caserra that is
+running there:
+
+```sh
+docker compose up -d --build
+docker compose stop caserra
+docker compose cp caserra-backup/caserra.dump db:/tmp/caserra.dump
+docker compose exec db pg_restore -U caserra -d caserra --clean --if-exists --exit-on-error /tmp/caserra.dump
+docker compose cp caserra-backup/files/. caserra:/data
+docker compose run --rm --no-deps --user root --entrypoint chown caserra -R node:node /data
+docker compose start caserra
+```
+
+Then open a run with evidence and download a file, to see that both
+halves came back. From source, use `pg_dump` and `pg_restore` with your
+`CASERRA_DATABASE_URL`, and copy `apps/api/data/`.
+
+### Coming from a version with SQLite
+
+Older versions kept everything in one file, `caserra.db`. Caserra does
+not import that file and does not change it; the API logs a warning when
+it finds one. To keep what is in it, start the old version once more and
+export the suites and runs you need as CSV or JSON
+([API](api.md#export-to-a-spreadsheet)).
+
 ## Troubleshooting
+
+- **"Could not reach PostgreSQL at ..."** The API waited 30 seconds for
+  the database and gave up. Start it with `docker compose up -d db`, or
+  check `CASERRA_DATABASE_URL`.
+- **"PostgreSQL ... refused the login".** The server is up, but the
+  user, password or database name in `CASERRA_DATABASE_URL` is wrong.
+- **Port 55432 is already in use.** Something else on your machine has
+  it. Start Compose with another one, for example
+  `CASERRA_DB_PORT=55433 docker compose up --build`; from source, use the
+  same port in `CASERRA_DATABASE_URL`.
 
 - **The web UI loads but shows an error / no projects.** The API is
   probably not running. Start `npm run dev:api` and check
@@ -282,8 +342,8 @@ VITE_API_URL=http://127.0.0.1:3001 npm run build -w apps/web
   Vite proxy still points at 3001, so prefer freeing the port for the
   dev setup.
 - **Seed says it is skipping.** The database already has a project.
-  That is expected; use a fresh `CASERRA_DB` file if you want the demo
-  again from scratch.
+  That is expected; use a new database if you want the demo again from
+  scratch (see the example under [Configuration](#configuration)).
 - **An attachment upload is rejected.** One file per upload, non-empty,
   at most 10 MiB. Larger files return HTTP 413.
 - **The API answers HTTP 403 "Host ... is not allowed".** You opened
