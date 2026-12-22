@@ -1,20 +1,23 @@
 # Caserra API
 
-Fastify + TypeScript API backed by SQLite (Node's built-in `node:sqlite`,
-no native module to compile).
+Fastify + TypeScript API backed by PostgreSQL (the `pg` driver and plain
+SQL, no ORM).
 
 ## Run it
 
 ```sh
-npm install          # from the repo root
+docker compose up -d db    # from the repo root: PostgreSQL in Docker
+npm install
 npm run seed -w apps/api   # demo project, suite, cases, and one run
 npm run dev -w apps/api    # start on http://127.0.0.1:3001
 ```
 
 Or from this folder: `npm install && npm run seed && npm run dev`.
 
-The database file lives at `data/caserra.db` (created on first start).
-Point `CASERRA_DB` at another path to use a different file, and set
+`CASERRA_DATABASE_URL` names the database; the default,
+`postgres://caserra:caserra@127.0.0.1:55432/caserra`, is the one Compose
+starts. The schema is created on first start. If PostgreSQL is not up
+yet, the API waits 30 seconds for it and then stops with a message. Set
 `PORT` to listen on another port. When a web build exists at
 `apps/web/dist` (or `CASERRA_WEB_DIST`), the API also serves the web UI
 at `/`, so production and Docker runs are one process on one port; in
@@ -24,7 +27,7 @@ development the Vite dev server serves the UI instead.
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/health` | Liveness check |
+| GET | `/health` | Health check: 200, or 503 while the database is unreachable |
 | GET / POST | `/api/projects` | List / create projects |
 | GET | `/api/projects/:id` | One project |
 | GET / POST | `/api/projects/:id/suites` | Suites of a project |
@@ -109,21 +112,24 @@ curl -F "file=@screenshot.png" http://127.0.0.1:3001/api/results/1/attachments
 npm run test -w apps/api
 ```
 
-Unit tests cover the run-summary helper, case authoring, attachments, and
-the automation runner's report parsing and mapping. End-to-end coverage
+The tests need a PostgreSQL server (`docker compose up -d db`, or your own
+through `CASERRA_DATABASE_URL`, with a user that may create databases).
+Each test file creates its own database and drops it afterwards; the
+database named in the URL is not touched.
+
+They cover the run-summary helper, case authoring, attachments, the
+automation runner's report parsing and mapping, the database layer, and
+requests that arrive at the same time. End-to-end coverage
 arrives with the Playwright suite in a later milestone.
 
 ## Data model
 
 See `migrations/001_init.sql`: `projects`, `suites`, `test_cases`,
-`runs`, `results`. Steps are stored as a JSON array in `test_cases.steps`.
-Migration `002_authoring.sql` adds `requirement_link` and `sort_order` to
-`test_cases`; migration `003_attachments.sql` adds the `attachments` table
-for evidence metadata; migration `004_automation.sql` adds
-`automation_spec` and `automation_title` to `test_cases` plus the
-`automation_runs` table. Migration `005_run_snapshots.sql` adds
-`archived_at` and `version` to `test_cases`, the `run_cases` table (each
-run's copy of its cases, taken when the run is created), and rebuilds
-`results` so deleting a case row no longer cascades into past runs.
-Deleting a case through the API archives it. Migrations run once, each
-in its own transaction, tracked in `schema_migrations`.
+`runs`, `run_cases` (each run's copy of its cases, taken when the run is
+created), `results`, `attachments` (evidence metadata) and
+`automation_runs`. Steps are stored as a JSON array in
+`test_cases.steps`. Deleting a case through the API archives it.
+
+Migrations run once, on start, in one transaction, and are tracked in
+`schema_migrations`. `001_init.sql` is the PostgreSQL baseline; the
+SQLite migrations that came before it are in the git history.

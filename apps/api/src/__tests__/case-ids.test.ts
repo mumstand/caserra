@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
+import { dropTestDb, openTestDb } from "./testDb.js";
 import { deriveProjectKey, isValidProjectKey, uniqueProjectKey } from "../caseKeys.js";
 
 // ---- Pure helpers -------------------------------------------------------------
@@ -44,8 +45,8 @@ let dir: string;
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "caserra-case-ids-test-"));
-  process.env.CASERRA_DB = join(dir, "test.db");
   process.env.CASERRA_UPLOADS_DIR = join(dir, "uploads");
+  await openTestDb();
   const Fastify = (await import("fastify")).default;
   const { registerRoutes } = await import("../routes.js");
   app = Fastify();
@@ -55,8 +56,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app.close();
-  const { closeDb } = await import("../db.js");
-  closeDb();
+  await dropTestDb();
   rmSync(dir, { recursive: true, force: true });
 });
 

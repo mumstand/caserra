@@ -5,13 +5,15 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   appendFileSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { DatabaseSync } from "node:sqlite";
+import { setTimeout as sleep } from "node:timers/promises";
+import { type Db, type Queries, uniqueViolation } from "./db.js";
 import { snapshotRunCases } from "./runCases.js";
 import { MAX_ATTACHMENT_BYTES, storeAttachment } from "./uploads.js";
 
@@ -65,7 +67,7 @@ export interface ParsedTest {
 export interface AutomationRunRow {
   id: number;
   suite_id: number;
-  run_id: number | null;
+  run_id: number;
   status: "in_progress" | "completed" | "failed";
   error: string;
   mapped_count: number;
@@ -280,11 +282,11 @@ export function findScreenshots(
 let runningAutomationRunId: number | null = null;
 
 /** True when an automation run is currently in progress. */
-export function isAutomationRunning(db: DatabaseSync): boolean {
+export async function isAutomationRunning(db: Queries): Promise<boolean> {
   if (runningAutomationRunId !== null) return true;
-  const row = db
-    .prepare("SELECT 1 FROM automation_runs WHERE status = 'in_progress' LIMIT 1")
-    .get();
+  const row = await db.get(
+    "SELECT 1 FROM automation_runs WHERE status = 'in_progress' LIMIT 1",
+  );
   return row !== undefined;
 }
 
@@ -292,24 +294,19 @@ export function isAutomationRunning(db: DatabaseSync): boolean {
  *  mark it failed and close its run in the same transaction, so no run
  *  stays "in progress" forever (FIND-04). Idempotent: a second call
  *  changes nothing, including timestamps. */
-export function markStaleAutomationRunsFailed(db: DatabaseSync): void {
-  db.exec("BEGIN");
-  try {
-    db.prepare(
-      `UPDATE runs SET status = 'completed', completed_at = datetime('now')
+export async function markStaleAutomationRunsFailed(db: Db): Promise<void> {
+  await db.tx(async (tx) => {
+    await tx.run(
+      `UPDATE runs SET status = 'completed', completed_at = now()
         WHERE status = 'in_progress' AND id IN
           (SELECT run_id FROM automation_runs WHERE status = 'in_progress')`,
-    ).run();
-    db.prepare(
+    );
+    await tx.run(
       `UPDATE automation_runs SET status = 'failed',
          error = 'Server restarted while the run was in progress',
-         finished_at = datetime('now') WHERE status = 'in_progress'`,
-    ).run();
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
+         finished_at = now() WHERE status = 'in_progress'`,
+    );
+  });
   runningAutomationRunId = null;
 }
 
@@ -370,65 +367,80 @@ export interface JobOutcome {
   evidenceError: string;
 }
 
-function markAutomationFinished(
-  db: DatabaseSync,
+async function markAutomationFinished(
+  db: Db,
   automationRunId: number,
   runId: number,
   status: "completed" | "failed",
   error: string,
   outcome?: JobOutcome,
-): void {
+): Promise<void> {
+  // The job row still says in_progress until the commit below, so another
+  // start is refused until both rows are final.
   runningAutomationRunId = null;
-  db.prepare(
-    `UPDATE automation_runs SET status = ?, error = ?, finished_at = datetime('now'),
-       mapped_count = ?, missing_count = ?, unmatched_count = ?,
-       ambiguous_count = ?, evidence_error = ?
-     WHERE id = ?`,
-  ).run(
-    status,
-    error,
-    outcome?.mapped ?? 0,
-    outcome?.missing ?? 0,
-    outcome?.unmatched ?? 0,
-    outcome?.ambiguous ?? 0,
-    outcome?.evidenceError ?? "",
-    automationRunId,
-  );
-  db.prepare(
-    "UPDATE runs SET status = 'completed', completed_at = datetime('now') WHERE id = ?",
-  ).run(runId);
+  await db.tx(async (tx) => {
+    await tx.run(
+      `UPDATE automation_runs SET status = $1, error = $2, finished_at = now(),
+         mapped_count = $3, missing_count = $4, unmatched_count = $5,
+         ambiguous_count = $6, evidence_error = $7
+       WHERE id = $8`,
+      [
+        status,
+        error,
+        outcome?.mapped ?? 0,
+        outcome?.missing ?? 0,
+        outcome?.unmatched ?? 0,
+        outcome?.ambiguous ?? 0,
+        outcome?.evidenceError ?? "",
+        automationRunId,
+      ],
+    );
+    await tx.run("UPDATE runs SET status = 'completed', completed_at = now() WHERE id = $1", [
+      runId,
+    ]);
+  });
 }
 
-function finishFailed(
-  db: DatabaseSync,
+/** Never throws: it runs in process callbacks, where nothing could catch.
+ *  Retries for a while, so a short database restart does not leave the job
+ *  in progress; after that the next API start closes it
+ *  (markStaleAutomationRunsFailed). */
+async function finishFailed(
+  db: Db,
   automationRunId: number,
   runId: number,
   error: string,
-): void {
-  try {
-    markAutomationFinished(db, automationRunId, runId, "failed", error);
-  } catch (err) {
-    console.error(`M4 runner: could not mark automation run ${automationRunId} failed:`, err);
+): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await markAutomationFinished(db, automationRunId, runId, "failed", error);
+      return;
+    } catch (err) {
+      console.error(`M4 runner: could not mark automation run ${automationRunId} failed:`, err);
+      if (attempt === 10) return;
+      await sleep(1000);
+    }
   }
 }
 
 const UPSERT_RESULT_SQL = `INSERT INTO results (run_id, test_case_id, status, note)
-  VALUES (?, ?, ?, ?)
+  VALUES ($1, $2, $3, $4)
   ON CONFLICT (run_id, test_case_id)
-  DO UPDATE SET status = excluded.status, note = excluded.note`;
+  DO UPDATE SET status = excluded.status, note = excluded.note
+  RETURNING id`;
 
 /** Exported for regression tests (AT-01/02/07/08). */
-export function finishRun(
-  db: DatabaseSync,
+export async function finishRun(
+  db: Db,
   automationRunId: number,
   runId: number,
   code: number | null,
-): void {
+): Promise<void> {
   try {
     const reportFile = automationReportPath(automationRunId);
     if (!existsSync(reportFile)) {
       const tail = getAutomationLogTail(automationRunId, 20);
-      markAutomationFinished(
+      await markAutomationFinished(
         db,
         automationRunId,
         runId,
@@ -443,7 +455,7 @@ export function finishRun(
     try {
       report = JSON.parse(readFileSync(reportFile, "utf-8"));
     } catch (err) {
-      markAutomationFinished(
+      await markAutomationFinished(
         db,
         automationRunId,
         runId,
@@ -453,26 +465,26 @@ export function finishRun(
       return;
     }
     const parsed = parsePlaywrightReport(report);
-    // Map against the run's own copy of its cases (migration 005), so a
+    // Map against the run's own copy of its cases, so a
     // case edited or archived while Playwright ran is still matched the
     // way it was linked when the run started.
-    const linked = db
-      .prepare(
-        `SELECT test_case_id AS id, automation_spec, automation_title FROM run_cases
-         WHERE run_id = ?
-         ORDER BY sort_order, id`,
-      )
-      .all(runId) as unknown as LinkedCase[];
+    const linked = await db.all<LinkedCase>(
+      `SELECT test_case_id AS id, automation_spec, automation_title FROM run_cases
+        WHERE run_id = $1
+        ORDER BY sort_order, id`,
+      [runId],
+    );
     const { mapped, unmatched, missing, ambiguous } = mapReportToCases(parsed, linked);
 
-    const upsert = db.prepare(UPSERT_RESULT_SQL);
     const resultIds = new Map<number, number>();
     for (const m of mapped) {
-      upsert.run(runId, m.testCaseId, m.status, m.note);
-      const row = db
-        .prepare("SELECT id FROM results WHERE run_id = ? AND test_case_id = ?")
-        .get(runId, m.testCaseId) as { id: number };
-      resultIds.set(m.testCaseId, row.id);
+      const row = await db.get<{ id: number }>(UPSERT_RESULT_SQL, [
+        runId,
+        m.testCaseId,
+        m.status,
+        m.note,
+      ]);
+      resultIds.set(m.testCaseId, row!.id);
     }
 
     const summaryLine =
@@ -514,14 +526,14 @@ export function finishRun(
     // Evidence storage failures must not hide recorded results, and
     // recorded results must not hide evidence failures (ARCH-04): the
     // job completes with evidence_error set, shown separately in the UI.
-    const storeEvidence = (
+    const storeEvidence = async (
       resultId: number,
       filename: string,
       mime: string,
       data: Buffer,
     ) => {
       try {
-        storeAttachment(db, resultId, filename, mime, data);
+        await storeAttachment(db, resultId, filename, mime, data);
       } catch (err) {
         evidenceErrors.push(`${filename}: ${(err as Error).message}`);
       }
@@ -532,11 +544,11 @@ export function finishRun(
     for (const caseId of logTargets) {
       const resultId = resultIds.get(caseId);
       if (resultId === undefined) continue;
-      storeEvidence(resultId, "playwright-stdout.log", "text/plain", logData);
+      await storeEvidence(resultId, "playwright-stdout.log", "text/plain", logData);
     }
     const firstId = mapped.length > 0 ? resultIds.get(mapped[0].testCaseId) : undefined;
     if (firstId !== undefined) {
-      storeEvidence(firstId, "playwright-report.json", "application/json", reportData);
+      await storeEvidence(firstId, "playwright-report.json", "application/json", reportData);
     }
 
     const testResultsDir = join(jobArtifactsDir(automationRunId), "output");
@@ -554,14 +566,14 @@ export function finishRun(
         try {
           const data = readFileSync(p);
           if (data.length > MAX_ATTACHMENT_BYTES) continue;
-          storeEvidence(resultId, basename(p), "image/png", data);
+          await storeEvidence(resultId, basename(p), "image/png", data);
         } catch {
           // A missing or unreadable screenshot must not fail the run.
         }
       }
     }
 
-    markAutomationFinished(db, automationRunId, runId, "completed", "", {
+    await markAutomationFinished(db, automationRunId, runId, "completed", "", {
       mapped: mapped.length,
       missing: missing.length,
       unmatched: unmatched.length,
@@ -569,11 +581,10 @@ export function finishRun(
       evidenceError: evidenceErrors.join("; "),
     });
   } catch (err) {
-    markAutomationFinished(
+    await finishFailed(
       db,
       automationRunId,
       runId,
-      "failed",
       `Runner failed while finishing the run: ${(err as Error).message}`,
     );
   }
@@ -584,31 +595,45 @@ export function finishRun(
  * background, and return immediately. The caller answers 202 with the
  * ids. Never throws for a missing Playwright install — that marks the
  * run failed with a clear error instead.
+Returns null when another
+ * automation run is already in progress.
  */
-export function startAutomationRun(
-  db: DatabaseSync,
+export async function startAutomationRun(
+  db: Db,
   suiteId: number,
-): { automationRunId: number; runId: number } {
+): Promise<{ automationRunId: number; runId: number } | null> {
   const name = `Automation run ${new Date().toISOString().slice(0, 16).replace("T", " ")}`;
   // Run, snapshot, and job in one transaction: no orphan run or job.
   let runIdNum = 0;
   let automationRunIdNum = 0;
-  db.exec("BEGIN");
+  // Scope execution to this suite's linked specs and titles, taken from
+  // the run snapshot so mid-run edits cannot change what executes.
+  let linked: LinkedCase[] = [];
   try {
-    const { lastInsertRowid: runId } = db
-      .prepare("INSERT INTO runs (suite_id, name) VALUES (?, ?)")
-      .run(suiteId, name);
-    runIdNum = Number(runId);
-    snapshotRunCases(db, runIdNum, suiteId);
-    const { lastInsertRowid: automationRunId } = db
-      .prepare(
-        "INSERT INTO automation_runs (suite_id, run_id, status) VALUES (?, ?, 'in_progress')",
-      )
-      .run(suiteId, runIdNum);
-    automationRunIdNum = Number(automationRunId);
-    db.exec("COMMIT");
+    await db.tx(async (tx) => {
+      const run = await tx.get<{ id: number }>(
+        "INSERT INTO runs (suite_id, name) VALUES ($1, $2) RETURNING id",
+        [suiteId, name],
+      );
+      runIdNum = run!.id;
+      await snapshotRunCases(tx, runIdNum, suiteId);
+      const job = await tx.get<{ id: number }>(
+        `INSERT INTO automation_runs (suite_id, run_id, status)
+         VALUES ($1, $2, 'in_progress') RETURNING id`,
+        [suiteId, runIdNum],
+      );
+      automationRunIdNum = job!.id;
+      linked = await tx.all<LinkedCase>(
+        `SELECT test_case_id AS id, automation_spec, automation_title FROM run_cases
+          WHERE run_id = $1 AND automation_spec != '' AND automation_title != ''
+          ORDER BY sort_order, id`,
+        [runIdNum],
+      );
+    });
   } catch (err) {
-    db.exec("ROLLBACK");
+    // The database allows one job in progress; a start that arrived at the
+    // same moment won, and this run was rolled back.
+    if (uniqueViolation(err) === "automation_runs_one_in_progress") return null;
     throw err;
   }
   runningAutomationRunId = automationRunIdNum;
@@ -618,9 +643,12 @@ export function startAutomationRun(
   try {
     mkdirSync(automationLogsDir(), { recursive: true });
     writeFileSync(automationLogPath(automationRunIdNum), "");
+    // Job numbers start again at 1 in a new database, so an earlier one may
+    // have left a report under the same number.
+    rmSync(jobArtifactsDir(automationRunIdNum), { recursive: true, force: true });
     mkdirSync(jobArtifactsDir(automationRunIdNum), { recursive: true });
   } catch (err) {
-    finishFailed(
+    await finishFailed(
       db,
       automationRunIdNum,
       runIdNum,
@@ -631,7 +659,7 @@ export function startAutomationRun(
 
   const bin = findPlaywrightBinary();
   if (!bin) {
-    finishFailed(
+    await finishFailed(
       db,
       automationRunIdNum,
       runIdNum,
@@ -640,17 +668,8 @@ export function startAutomationRun(
     return { automationRunId: automationRunIdNum, runId: runIdNum };
   }
 
-  // Scope execution to this suite's linked specs and titles, taken from
-  // the run snapshot so mid-run edits cannot change what executes.
-  const linked = db
-    .prepare(
-      `SELECT test_case_id AS id, automation_spec, automation_title FROM run_cases
-        WHERE run_id = ? AND automation_spec != '' AND automation_title != ''
-        ORDER BY sort_order, id`,
-    )
-    .all(runIdNum) as unknown as LinkedCase[];
   if (linked.length === 0) {
-    finishFailed(
+    await finishFailed(
       db,
       automationRunIdNum,
       runIdNum,
@@ -663,7 +682,7 @@ export function startAutomationRun(
     (f) => !existsSync(join(automationDir(), "specs", f)),
   );
   if (missingFiles.length > 0) {
-    finishFailed(
+    await finishFailed(
       db,
       automationRunIdNum,
       runIdNum,
@@ -677,9 +696,11 @@ export function startAutomationRun(
   );
 
   const timeoutMs = Number(process.env.CASERRA_AUTOMATION_TIMEOUT_MS ?? 10 * 60 * 1000);
+  // Specs get the API's environment, except the database password.
+  const { CASERRA_DATABASE_URL: _databaseUrl, ...env } = process.env;
   const child = spawn(bin, scopedPlaywrightArgs(linked), {
     cwd: automationDir(),
-    env: { ...process.env, CASERRA_JOB_DIR: jobArtifactsDir(automationRunIdNum) },
+    env: { ...env, CASERRA_JOB_DIR: jobArtifactsDir(automationRunIdNum) },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const logStream = createWriteStream(automationLogPath(automationRunIdNum), { flags: "a" });
@@ -692,7 +713,7 @@ export function startAutomationRun(
     finished = true;
     child.kill("SIGTERM");
     logStream.end();
-    finishFailed(
+    void finishFailed(
       db,
       automationRunIdNum,
       runIdNum,
@@ -704,7 +725,7 @@ export function startAutomationRun(
     finished = true;
     clearTimeout(timer);
     logStream.end();
-    finishFailed(
+    void finishFailed(
       db,
       automationRunIdNum,
       runIdNum,
@@ -715,7 +736,7 @@ export function startAutomationRun(
     if (finished) return;
     finished = true;
     clearTimeout(timer);
-    logStream.end(() => finishRun(db, automationRunIdNum, runIdNum, code));
+    logStream.end(() => void finishRun(db, automationRunIdNum, runIdNum, code));
   });
 
   return { automationRunId: automationRunIdNum, runId: runIdNum };

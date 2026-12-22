@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
+import type { Db } from "../db.js";
+import { dropTestDb, openTestDb } from "./testDb.js";
 
 // Regression tests for the PRD v1.0 QA review (21 Dec 2026):
 // FIND-01 completed runs are read-only, FIND-02 duplicate automation
@@ -10,28 +12,25 @@ import type { FastifyInstance } from "fastify";
 // suite-scoped automation execution.
 let app: FastifyInstance;
 let dir: string;
-let db: import("node:sqlite").DatabaseSync;
+let db: Db;
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "caserra-qa-review-test-"));
-  process.env.CASERRA_DB = join(dir, "test.db");
   process.env.CASERRA_UPLOADS_DIR = join(dir, "uploads");
+  db = await openTestDb();
   const Fastify = (await import("fastify")).default;
   const multipart = (await import("@fastify/multipart")).default;
   const { registerRoutes } = await import("../routes.js");
   const { MAX_ATTACHMENT_BYTES } = await import("../uploads.js");
-  const { getDb } = await import("../db.js");
   app = Fastify();
   await app.register(multipart, { limits: { fileSize: MAX_ATTACHMENT_BYTES } });
   registerRoutes(app);
   await app.ready();
-  db = getDb();
 });
 
 afterAll(async () => {
   await app.close();
-  const { closeDb } = await import("../db.js");
-  closeDb();
+  await dropTestDb();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -235,28 +234,34 @@ describe("FIND-04: stale automation recovery", () => {
     const { suiteId } = await setupSuite("Recovery");
     await createCase(suiteId, { title: "Case" });
     const run = JSON.parse((await post(`/api/suites/${suiteId}/runs`, { name: "Stale" })).body);
-    db.prepare(
-      "INSERT INTO automation_runs (suite_id, run_id, status) VALUES (?, ?, 'in_progress')",
-    ).run(suiteId, run.id);
+    await db.run(
+      "INSERT INTO automation_runs (suite_id, run_id, status) VALUES ($1, $2, 'in_progress')",
+      [suiteId, run.id],
+    );
 
     const { markStaleAutomationRunsFailed } = await import("../runner.js");
-    markStaleAutomationRunsFailed(db);
-    const job = db
-      .prepare("SELECT status, error, finished_at FROM automation_runs WHERE run_id = ?")
-      .get(run.id) as { status: string; error: string; finished_at: string };
-    const runRow = db.prepare("SELECT status, completed_at FROM runs WHERE id = ?").get(run.id) as {
+    await markStaleAutomationRunsFailed(db);
+    const job = (await db.get<{ status: string; error: string; finished_at: string }>(
+      "SELECT status, error, finished_at FROM automation_runs WHERE run_id = $1",
+      [run.id],
+    ))!;
+    const runRow = (await db.get<{
       status: string;
       completed_at: string;
-    };
+    }>(
+      "SELECT status, completed_at FROM runs WHERE id = $1",
+      [run.id],
+    ))!;
     expect(job.status).toBe("failed");
     expect(job.error).toContain("restarted");
     expect(runRow.status).toBe("completed");
     expect(runRow.completed_at).toBeTruthy();
 
-    markStaleAutomationRunsFailed(db);
-    const job2 = db
-      .prepare("SELECT finished_at FROM automation_runs WHERE run_id = ?")
-      .get(run.id) as { finished_at: string };
+    await markStaleAutomationRunsFailed(db);
+    const job2 = (await db.get<{ finished_at: string }>(
+      "SELECT finished_at FROM automation_runs WHERE run_id = $1",
+      [run.id],
+    ))!;
     expect(job2.finished_at).toBe(job.finished_at);
   });
 });

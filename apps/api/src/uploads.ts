@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { Queries } from "./db.js";
 
 /** Largest single attachment the API accepts: 10 MB. */
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -47,26 +47,25 @@ export function sanitizeFilename(name: string): string {
  * server-generated (result id + random id + sanitised name) so a client can
  * never pick the path. If the database insert fails, the file is removed.
  */
-export function storeAttachment(
-  db: DatabaseSync,
+export async function storeAttachment(
+  db: Queries,
   resultId: number,
   filename: string,
   mimeType: string,
   data: Buffer,
-): AttachmentRow {
+): Promise<AttachmentRow> {
   const dir = uploadsDir();
   mkdirSync(dir, { recursive: true });
   const storedName = `${resultId}_${randomUUID()}_${sanitizeFilename(filename)}`;
   const path = join(dir, storedName);
   writeFileSync(path, data);
   try {
-    const { lastInsertRowid } = db
-      .prepare(
-        `INSERT INTO attachments (result_id, filename, stored_name, mime_type, size)
-         VALUES (?, ?, ?, ?, ?)`,
-      )
-      .run(resultId, filename, storedName, mimeType || "application/octet-stream", data.length);
-    return db.prepare("SELECT * FROM attachments WHERE id = ?").get(lastInsertRowid) as unknown as AttachmentRow;
+    const row = await db.get<AttachmentRow>(
+      `INSERT INTO attachments (result_id, filename, stored_name, mime_type, size)
+       VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+      [resultId, filename, storedName, mimeType || "application/octet-stream", data.length],
+    );
+    return row!;
   } catch (err) {
     rmSync(path, { force: true });
     throw err;

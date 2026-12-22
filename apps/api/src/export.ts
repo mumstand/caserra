@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { Queries } from "./db.js";
 import { listRunCases, parseRunCaseSteps } from "./runCases.js";
 import { summarizeResults, type ResultStatus, type RunSummary } from "./summary.js";
 
@@ -130,20 +130,19 @@ export interface ExportFile {
 }
 
 /** Active (not archived) cases of a suite, in suite order. */
-export function exportSuiteCases(
-  db: DatabaseSync,
+export async function exportSuiteCases(
+  db: Queries,
   suite: SuiteRow,
   format: ExportFormat,
-): ExportFile {
-  const rows = db
-    .prepare(
-      `SELECT id, case_key, title, description, priority, preconditions, steps, expected_result,
-              requirement_link, automation_spec, automation_title, version, updated_at
-         FROM test_cases
-        WHERE suite_id = ? AND archived_at IS NULL
-        ORDER BY sort_order, id`,
-    )
-    .all(suite.id) as unknown as CaseRow[];
+): Promise<ExportFile> {
+  const rows = await db.all<CaseRow>(
+    `SELECT id, case_key, title, description, priority, preconditions, steps, expected_result,
+            requirement_link, automation_spec, automation_title, version, updated_at
+       FROM test_cases
+      WHERE suite_id = $1 AND archived_at IS NULL
+      ORDER BY sort_order, id`,
+    [suite.id],
+  );
   const cases = rows.map((r) => ({ ...r, steps: parseStepList(r.steps) }));
   const base = `caserra-${slugify(suite.name, `suite-${suite.id}`)}-cases-${today()}`;
 
@@ -221,29 +220,28 @@ export const RUN_RESULTS_CSV_HEADER = [
 ];
 
 /**
- * A run's results, one row per case in the run's own copy of its cases
- * (migration 005), so the export shows the wording the tester saw even if
- * the case was edited or archived later. Cases with no result are
- * "untested".
+ * A run's results, one row per case in the run's own copy of its cases,
+ * so the export shows the wording the tester saw even if the case was
+ * edited or archived later. Cases with no result are "untested".
  */
-export function exportRunResults(
-  db: DatabaseSync,
+export async function exportRunResults(
+  db: Queries,
   run: RunRow,
   suiteName: string,
   format: ExportFormat,
-): ExportFile {
-  const cases = listRunCases(db, run.id).map(parseRunCaseSteps);
-  const results = db
-    .prepare("SELECT id, test_case_id, status, note, created_at FROM results WHERE run_id = ?")
-    .all(run.id) as unknown as ResultRow[];
-  const evidence = db
-    .prepare(
-      `SELECT a.result_id, a.filename
-         FROM attachments a JOIN results r ON r.id = a.result_id
-        WHERE r.run_id = ?
-        ORDER BY a.id`,
-    )
-    .all(run.id) as unknown as { result_id: number; filename: string }[];
+): Promise<ExportFile> {
+  const cases = (await listRunCases(db, run.id)).map(parseRunCaseSteps);
+  const results = await db.all<ResultRow>(
+    "SELECT id, test_case_id, status, note, created_at FROM results WHERE run_id = $1",
+    [run.id],
+  );
+  const evidence = await db.all<{ result_id: number; filename: string }>(
+    `SELECT a.result_id, a.filename
+       FROM attachments a JOIN results r ON r.id = a.result_id
+      WHERE r.run_id = $1
+      ORDER BY a.id`,
+    [run.id],
+  );
 
   const resultByCase = new Map(results.map((r) => [r.test_case_id, r]));
   const filesByResult = new Map<number, string[]>();

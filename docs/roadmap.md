@@ -5,7 +5,8 @@ checklist. Each milestone ships something a tester can actually use.
 
 ## M1 — Skeleton and data model ✅ done
 
-- Project skeleton: web UI, API, and SQLite storage running locally.
+- Project skeleton: web UI, API, and storage running locally (SQLite
+  at first, PostgreSQL since M5).
 - Data model for projects, suites, test cases, and execution runs.
 - Seed data with a small example suite so the app is demoable on day one.
 
@@ -35,8 +36,9 @@ checklist. Each milestone ships something a tester can actually use.
 - ✅ Documentation with worked examples for a small team:
   [getting started](getting-started.md), [automation](automation.md),
   and [API](api.md).
-- ✅ Docker image for a one-command local setup (`docker compose up`,
-  plus a CI-published GHCR image).
+- ✅ One-command local setup with Docker Compose: Caserra and its
+  database.
+- ✅ PostgreSQL storage from the first release on.
 - v0.1 release notes and a public demo project.
 
 ## Out of scope for v0.1

@@ -39,7 +39,7 @@ Playwright repos, with no simple tool holding them together.
 - TypeScript throughout
 - Web UI: React + Vite
 - API: Node.js + Fastify
-- Storage: SQLite for small self-hosted setups
+- Storage: PostgreSQL, started for you by Docker Compose
 - Tests: Playwright for end-to-end, Vitest for unit tests
 
 The stack is a starting decision, not a promise. It changes if a milestone
@@ -47,26 +47,26 @@ proves it wrong.
 
 ## Quickstart with Docker
 
-One command, demo data included, automation included:
+One command starts Caserra and its PostgreSQL database, demo data and
+automation included:
 
 ```sh
 docker compose up --build
 ```
 
-Then open http://127.0.0.1:3001. Data lives in a named volume and
-survives restarts. The port is published on loopback only on purpose:
-Caserra has no authentication yet. CI also publishes a prebuilt image
-to `ghcr.io/mumstand/caserra`, so `docker run --rm -p
-127.0.0.1:3001:3001 -v caserra-data:/data ghcr.io/mumstand/caserra`
-works without a clone. Details and options (empty database, your own
-Playwright specs) are in
+Then open http://127.0.0.1:3001. Data lives in named volumes and
+survives restarts. The ports are published on loopback only on purpose:
+Caserra has no authentication yet. Details and options (empty database,
+your own PostgreSQL server, your own Playwright specs) are in
 [getting started](docs/getting-started.md#option-a-docker).
 
 ## Quickstart from source
 
-Requires Node.js 22 or later.
+Requires Node.js 22 or later and a PostgreSQL server. The first command
+starts one in Docker; skip it if you use your own.
 
 ```sh
+docker compose up -d db
 npm install
 npm run seed     # demo project, smoke suite, 4 test cases, one finished run
 npm run dev:api  # API on http://127.0.0.1:3001
@@ -78,15 +78,16 @@ Open http://localhost:5173 and click through the demo project
 [getting started guide](docs/getting-started.md) walks through the demo
 and then a worked example of your own suite, run, and evidence.
 
-The API stores its SQLite database at `apps/api/data/caserra.db`.
-Set `CASERRA_DB` to use a different file and `PORT` to change the port.
-Run `npm run build` to build the API and the web app, and
-`npm run test` to run the API unit tests.
+The API connects to the database from `docker compose up -d db` by
+default. Set `CASERRA_DATABASE_URL` to use another PostgreSQL server and
+`PORT` to change the port. Run `npm run build` to build the API and the
+web app, and `npm run test` to run the API tests (they need the database
+server too, and create and drop their own databases on it).
 
 ## Layout
 
 - `apps/web/` — React + Vite front end (projects, suites, cases, runs)
-- `apps/api/` — Fastify API, SQLite schema in `migrations/`, seed script
+- `apps/api/` — Fastify API, PostgreSQL schema in `migrations/`, seed script
 - `apps/automation/` — Playwright specs the local runner executes
 - `Dockerfile`, `compose.yaml` — one-command Docker setup
 - `docs/` — [getting started](docs/getting-started.md),

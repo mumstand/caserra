@@ -7,10 +7,10 @@
 | Companion | [Product requirements (PRD)](prd.md) — what and why; this document is how |
 
 Caserra is deliberately a **small monolith**: one Node.js process serving
-a JSON API and the built web UI on one port, one SQLite file for data,
+a JSON API and the built web UI on one port, one PostgreSQL database,
 evidence files on local disk, and a child process for Playwright
-automation. There is no queue, no cache, no separate database server,
-and no cloud dependency. Every architectural choice below serves one
+automation. There is no queue, no cache, and no cloud dependency;
+PostgreSQL is the only other service. Every architectural choice below serves one
 small QA team running the tool on their own machine.
 
 ## 1. System context
@@ -54,11 +54,12 @@ flowchart TB
         static["static.ts<br/>serves built web UI at /"]
         runner["runner.ts<br/>Playwright child-process runner"]
         uploads["uploads.ts<br/>evidence files on disk"]
-        dbmod["db.ts<br/>node:sqlite + migrations"]
+        dbmod["db.ts<br/>pg pool, transactions, migrations"]
     end
 
+    postgres[("PostgreSQL")]
+
     subgraph disk["Local disk"]
-        sqlite[("SQLite file<br/>caserra.db")]
         files[("data/uploads/<br/>evidence bytes")]
         logs[("data/automation-logs/<br/>runner logs")]
     end
@@ -74,7 +75,7 @@ flowchart TB
     routes --> dbmod
     routes --> uploads
     routes --> runner
-    dbmod --> sqlite
+    dbmod --> postgres
     uploads --> files
     runner --> logs
     runner -->|"spawn: playwright test"| specs
@@ -88,24 +89,33 @@ Fastify 5 on Node.js 22+, TypeScript, ESM. Module map:
 
 | Module | Responsibility |
 | --- | --- |
-| `src/index.ts` | Composition root: registers guards, CORS, multipart (10 MiB cap), routes, static UI; opens the DB, fails stale automation runs, listens on `HOST:PORT` (default `127.0.0.1:3001`) |
+| `src/index.ts` | Composition root: registers guards, CORS, multipart (10 MiB cap), routes, static UI; opens the DB first (waits up to 30 s for it), fails stale automation runs, listens on `HOST:PORT` (default `127.0.0.1:3001`) |
 | `src/security.ts` | Browser-request hardening: Host allow-list, Origin check on writes, CORS allow-list (§7) |
 | `src/routes.ts` | All HTTP endpoints: projects, suites, cases (incl. move/reorder/archive), runs, results, attachments, automation runs. Validation and error shape `{ "error": ... }` live here |
-| `src/db.ts` | Single `node:sqlite` connection (built into Node, no native module), migration runner with per-migration transaction + foreign-key check |
+| `src/db.ts` | `pg` connection pool, `all`/`get`/`run`/`tx` helpers over plain SQL, startup wait, migration runner (one transaction, one process at a time), authoring lock |
 | `src/runCases.ts` | Run case snapshots: copy a suite's active cases into a run at creation, in one transaction |
-| `src/caseKeys.ts` | Readable case IDs: project key rules and derivation, per-project case number allocation, migration 007 backfill |
+| `src/caseKeys.ts` | Readable case IDs: project key rules and derivation, per-project case number allocation |
 | `src/summary.ts` | Pure run-summary counting (total/passed/failed/blocked/skipped/untested) |
 | `src/uploads.ts` | Evidence storage: server-generated file names, metadata rows, 10 MiB limit, delete removes row + file |
 | `src/runner.ts` | Automation runner: spawn Playwright, stream log, parse JSON report, map tests to cases, attach log/report/screenshots as evidence |
 | `src/static.ts` | Serves `apps/web/dist` via Fastify's not-found handler; API paths keep JSON 404s; path traversal cannot escape the dist directory; hashed assets get immutable caching |
 | `src/seed.ts` | Idempotent demo seed (project, smoke suite, 4 cases, 1 completed run); skips when data exists |
-| `migrations/*.sql` | Schema history 001–007, applied once, tracked in `schema_migrations`; a migration may have a data step in TypeScript (007: `backfillCaseKeys`) run in the same transaction |
+| `migrations/*.sql` | Schema, applied once, tracked in `schema_migrations`. `001_init.sql` is the PostgreSQL baseline that replaced seven SQLite migrations |
 
-The database API is **synchronous** (`DatabaseSync`). That is a
-conscious simplification: one process, one connection, no connection
-pool, and transactions are plain `BEGIN`/`COMMIT`. The cost is that a
-slow query blocks the event loop — acceptable at small-team scale, and
-the first thing to revisit if Caserra ever serves many concurrent users.
+Database access is **asynchronous**, so several requests can be between
+a check and a write at the same time. Rules that depend on a check are
+held by the database, not by timing:
+
+- **Completed runs stay unchanged.** Every write to a run locks its row
+  (`SELECT ... FOR UPDATE`), checks the status, and writes in one
+  transaction.
+- **One automation job at a time.** A partial unique index allows one
+  `in_progress` row in `automation_runs`; the losing start gets 409.
+- **Case numbers, order and automation links.** Changes to projects and
+  cases take one advisory lock, so they happen one after another. They
+  take milliseconds; reads and result recording do not wait.
+
+`concurrency.test.ts` overlaps such requests on purpose.
 
 ### 2.2 `apps/web` — the UI
 
@@ -130,7 +140,8 @@ and a Caserra-UI smoke spec that skips itself when the UI is down.
 
 ### 3.1 Docker (recommended)
 
-One image, one container, one published port:
+Two containers, started together by `compose.yaml`: Caserra and
+PostgreSQL.
 
 ```mermaid
 flowchart LR
@@ -143,25 +154,32 @@ flowchart LR
             entry --> api
             api --> pw
         end
-        volume[("volume caserra-data<br/>/data: db, uploads, logs")]
+        db[("db container<br/>postgres:18")]
+        volume[("volume caserra-data<br/>/data: uploads, logs")]
+        dbvolume[("volume caserra-db")]
     end
     browser -->|"127.0.0.1:3001 only<br/>(compose default)"| api
     api --> volume
+    api --> db
+    db --> dbvolume
 ```
 
 - Multi-stage `Dockerfile` on `node:22-bookworm-slim`: build stage
   (`npm ci`, build API + web, prune dev dependencies), runtime stage
   copies only built artifacts, production `node_modules`, migrations,
   and specs, then installs Chromium with its system libraries.
-- `/app/data` is a symlink to the `/data` volume, so the database
-  (`CASERRA_DB=/data/caserra.db`), uploads, and automation logs all
-  persist together.
-- Healthcheck polls `GET /health`. `compose.yaml` publishes the port on
-  loopback only and restarts `unless-stopped`.
+- `/app/data` is a symlink to the `/data` volume, so uploads and
+  automation logs persist together. The database has its own volume.
+- Healthcheck polls `GET /health`, which answers 503 while the database
+  is unreachable. `compose.yaml` starts Caserra once PostgreSQL is
+  healthy, publishes ports on loopback only and restarts
+  `unless-stopped`.
 - Users can mount their own specs over `/app/apps/automation/specs`.
 
 ### 3.2 From source
 
+- **Database:** `docker compose up -d db`, or any PostgreSQL server named
+  in `CASERRA_DATABASE_URL`.
 - **Development:** two processes — API via `tsx watch` on 3001, Vite dev
   server on 5173 proxying `/api`. Static serving is a no-op without a
   web build.
@@ -175,7 +193,8 @@ All configuration is environment variables; there is no config file.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `HOST` / `PORT` | `127.0.0.1` / `3001` | Bind address (Docker sets `HOST=0.0.0.0` inside the container) |
-| `CASERRA_DB` | `data/caserra.db` under the API working directory | SQLite file |
+| `CASERRA_DATABASE_URL` | `postgres://caserra:caserra@127.0.0.1:55432/caserra` | PostgreSQL database; not passed on to Playwright specs |
+| `CASERRA_DB_PORT` | `55432` | Compose only: loopback port of the database |
 | `CASERRA_UPLOADS_DIR` | `data/uploads` | Evidence bytes |
 | `CASERRA_WEB_DIST` | `apps/web/dist` | Built UI the API serves |
 | `CASERRA_SEED` | `1` in Docker | `0` skips demo seeding |
@@ -267,13 +286,12 @@ Design points that matter:
   manual writes are also refused while an automation job owns the run.
   Automation links are validated both-or-neither and unique per suite
   (FIND-02/03); stale-job recovery closes the linked run atomically
-  (FIND-04). Migration 006 tightens the schema to the ERD: one job owns
-  exactly one run (`run_id NOT NULL UNIQUE`) and results reference the
+  (FIND-04). The schema enforces the ERD: one job owns exactly one run (`run_id NOT NULL UNIQUE`) and results reference the
   run snapshot by composite foreign key.
 - **Evidence bytes are files, metadata is rows.** The database never
   holds blobs; a client can never choose a storage path.
-- **Migrations are forward-only SQL files**, each applied once inside a
-  transaction with a foreign-key check before commit.
+- **Migrations are forward-only SQL files**, applied once. All pending
+  ones share a transaction, so a failure changes nothing.
 
 ## 5. Key flows
 
@@ -284,7 +302,7 @@ sequenceDiagram
     actor T as Tester
     participant UI as Web UI
     participant API as API (routes.ts)
-    participant DB as SQLite
+    participant DB as PostgreSQL
 
     T->>UI: Start run (name)
     UI->>API: POST /api/suites/:id/runs
@@ -313,7 +331,7 @@ sequenceDiagram
     participant API as API (routes.ts)
     participant R as runner.ts
     participant PW as Playwright + Chromium
-    participant DB as SQLite
+    participant DB as PostgreSQL
 
     T->>UI: Run automation
     UI->>API: POST /api/suites/:id/automation-run
@@ -367,14 +385,15 @@ Every HTTP request passes the same gauntlet:
 
 ```text
 data/                        (Docker: the /data volume)
-  caserra.db                 SQLite database (all structured data)
   uploads/                   evidence bytes, server-generated names
   automation-logs/<id>.log   runner stdout per automation run
 apps/automation/test-results/job-<id>/   per-job Playwright report + output
 ```
 
-Backup = stop the process, copy `caserra.db` **and** `uploads/`
-together; that restores runs, results, and evidence. Raw runner logs
+All structured data is in PostgreSQL. Backup = stop Caserra, `pg_dump`
+the database **and** copy `uploads/` together; that restores runs,
+results, and evidence. The tested commands are in
+[getting started](getting-started.md#back-up-and-restore). Raw runner logs
 (`automation-logs/`) and per-job artifacts are operational data: include
 them if log tails must survive, otherwise they are safe to drop.
 Nothing else holds state: no sessions, no cache to warm.
@@ -401,10 +420,10 @@ the first post-v0.1 item before any networked deployment.
 ## 8. Testing architecture
 
 - **Vitest suites** beside the API code (`apps/api/src/__tests__/`),
-  each against a throwaway SQLite file: run summary, case authoring,
+  each against its own throwaway PostgreSQL database: run summary, case authoring,
   attachments, automation report parsing/mapping, static serving,
   runs/snapshots/archive behaviour, browser-request security, export,
-  and case IDs including the migration of existing data (92 tests at
+  case IDs, the database layer, and overlapping requests (107 tests at
   the time of writing).
 - **Docs examples are executable claims**: the `curl` flows in
   [api.md](api.md) and the Docker stage sequence are re-run against the
@@ -418,8 +437,8 @@ the first post-v0.1 item before any networked deployment.
 
 | Decision | Why | Trade-off accepted |
 | --- | --- | --- |
-| Monolith, one process | Small team, one machine; zero ops | No horizontal scaling; synchronous DB blocks the event loop |
-| SQLite via `node:sqlite` | No server, no native module, file backup | Single writer; revisit if multi-user hosting arrives |
+| Monolith, one process | Small team, one machine; zero ops | No horizontal scaling |
+| PostgreSQL from v0.1 | The team phase needs concurrent users; no database switch later | A second service to run; backup is `pg_dump` plus files, not one file copy |
 | API serves the web UI | One port/container, same-origin (no CORS in prod) | API process also serves static files (small, cached, hashed assets) |
 | Automation executed locally, not imported | The differentiator: results land on cases without CI plumbing | Specs run on the host; one run at a time; execution scoped to the suite's linked specs/titles (`--grep` substring limitation documented) |
 | Exact (spec, title) matching | Predictable, no fuzzy mapping surprises | Renaming a test unlinks it until the case is updated; log counts the miss |
@@ -434,14 +453,13 @@ hundreds of runs**. Known limits, in the order they would bite:
 
 1. **Authentication** — required before any shared/networked deployment;
    adds users, sessions, and per-user attribution on results.
-2. **Concurrent writers** — synchronous SQLite serialises writes; fine
-   for a team recording results, not for an organisation.
-3. **Automation throughput** — one run at a time; suite-scoped
+2. **Automation throughput** — one run at a time; suite-scoped
    selection shipped, a job queue is the evolution path.
-4. **Evidence volume** — files on local disk; object storage only if a
+3. **Evidence volume** — files on local disk; object storage only if a
    hosted offering ever exists.
-5. **Database** — Postgres only if multi-instance hosting becomes a
-   goal; the SQL is deliberately plain to keep that door open.
+4. **Several API processes** — the database rules above would hold, but
+   the runner assumes it is alone: at start it marks every job in
+   progress as failed.
 
 None of these are v0.1 work. The architecture's job today is to be
 small enough that one maintainer can hold it all, and honest enough

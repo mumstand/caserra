@@ -1,6 +1,6 @@
 # API
 
-The Caserra API is a small JSON HTTP API (Fastify + SQLite). The web UI
+The Caserra API is a small JSON HTTP API (Fastify + PostgreSQL). The web UI
 uses exactly these endpoints, so anything you can do in the UI you can
 script. There is no authentication yet and the API binds to
 `127.0.0.1:3001` by default — keep it local.
@@ -297,6 +297,5 @@ gets recorded, and troubleshooting.
 | DELETE | `/api/attachments/:id` | Delete an evidence file and its metadata |
 
 Creations return HTTP 201 with the created row (automation runs return
-202, deletes 204). Timestamps are SQLite `datetime('now')` strings in
-UTC. A test case's `steps` is returned as a JSON array of strings, even
+202, deletes 204). Timestamps are `YYYY-MM-DD HH:MM:SS` strings in UTC. A test case's `steps` is returned as a JSON array of strings, even
 though it is stored as JSON text.
