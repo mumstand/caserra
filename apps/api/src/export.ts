@@ -84,6 +84,7 @@ interface SuiteRow {
 
 interface CaseRow {
   id: number;
+  case_key: string;
   title: string;
   description: string;
   priority: string;
@@ -119,6 +120,7 @@ export const SUITE_CASES_CSV_HEADER = [
   "Automation title",
   "Version",
   "Updated at (UTC)",
+  "Internal ID",
 ];
 
 export interface ExportFile {
@@ -135,7 +137,7 @@ export function exportSuiteCases(
 ): ExportFile {
   const rows = db
     .prepare(
-      `SELECT id, title, description, priority, preconditions, steps, expected_result,
+      `SELECT id, case_key, title, description, priority, preconditions, steps, expected_result,
               requirement_link, automation_spec, automation_title, version, updated_at
          FROM test_cases
         WHERE suite_id = ? AND archived_at IS NULL
@@ -167,7 +169,7 @@ export function exportSuiteCases(
     body: toCsv(
       SUITE_CASES_CSV_HEADER,
       cases.map((c) => [
-        c.id,
+        c.case_key,
         c.title,
         c.description,
         c.priority,
@@ -179,6 +181,7 @@ export function exportSuiteCases(
         c.automation_title,
         c.version,
         c.updated_at,
+        c.id,
       ]),
     ),
   };
@@ -214,6 +217,7 @@ export const RUN_RESULTS_CSV_HEADER = [
   "Note",
   "Evidence files",
   "Case version",
+  "Internal ID",
 ];
 
 /**
@@ -253,6 +257,7 @@ export function exportRunResults(
     const result = resultByCase.get(c.test_case_id);
     return {
       test_case_id: c.test_case_id,
+      case_key: c.case_key,
       case_version: c.case_version,
       title: c.title,
       priority: c.priority,
@@ -296,7 +301,7 @@ export function exportRunResults(
     body: toCsv(
       RUN_RESULTS_CSV_HEADER,
       rows.map((r) => [
-        r.test_case_id,
+        r.case_key,
         r.title,
         r.priority,
         r.requirement_link,
@@ -306,6 +311,7 @@ export function exportRunResults(
         r.note,
         r.evidence.join("\n"),
         r.case_version,
+        r.test_case_id,
       ]),
     ),
   };

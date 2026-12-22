@@ -175,6 +175,14 @@ core is proven.
   is explicit and stable.
 - **FR-7 (Shipped).** Deleting a case archives it: it disappears from the
   suite, but its results and evidence remain in every run that used it.
+- **FR-35 (Shipped).** Every case has a readable ID made of its project's
+  key and a per-project number (`CHK-12`). It is assigned at creation,
+  never changes (edit, reorder, move, archive) and is never reused; the
+  project key is set or derived from the name when the project is
+  created and is fixed afterwards. The ID shows on the suite and run
+  pages, leads both exports, can be looked up
+  (`GET /api/cases/by-key/:key`) and can name the case when recording a
+  result. Existing data gets IDs on upgrade (migration 007).
 - **FR-8 (Proposed).** CSV import of cases from a spreadsheet, with a
   preview and per-row error report. Deferred beyond v0.1.
 - **FR-9 (Proposed).** Search/filter cases by text, priority, and

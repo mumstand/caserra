@@ -45,12 +45,18 @@ This is the API version of the worked example in
 
 ### Create a project and a suite
 
-`name` is required; `description` is optional.
+`name` is required; `description` and `key` are optional. The `key`
+starts every test case ID in the project (`ACME` gives `ACME-1`,
+`ACME-2`, ...): 2 to 10 letters or digits, starting with a letter, sent
+in any case and stored in upper case. Leave it out and the API makes one
+from the name (`Acme Shop` gives `AS`; a key already in use gets a
+number, `AS2`). A key used by another project returns HTTP 409. The key
+cannot be changed after the project is created.
 
 ```sh
 PROJECT_ID=$(curl -s -X POST $BASE/api/projects \
   -H 'content-type: application/json' \
-  -d '{"name":"Acme Shop","description":"Small shop tested by a small QA team."}' \
+  -d '{"name":"Acme Shop","key":"ACME","description":"Small shop tested by a small QA team."}' \
   | jq -r .id)
 
 SUITE_ID=$(curl -s -X POST $BASE/api/projects/$PROJECT_ID/suites \
@@ -87,7 +93,25 @@ CASE_ID=$(curl -s -X POST $BASE/api/suites/$SUITE_ID/cases \
     "requirement_link": "SHOP-214"
   }' | jq -r .id)
 
-curl -s $BASE/api/suites/$SUITE_ID/cases | jq '.[].title'
+curl -s $BASE/api/suites/$SUITE_ID/cases | jq -r '.[] | "\(.case_key) \(.title)"'
+# ACME-1 Guest checkout with a valid card
+```
+
+### Case IDs
+
+Every case gets a readable ID, `case_key`, when it is created: the
+project key and the next number in that project, counted across all of
+its suites (`ACME-1`, `ACME-2`, ...). The ID never changes: editing,
+reordering, moving the case (even to another project's suite) and
+deleting it keep it, and a number is never handed out twice. Use it in
+tickets, sheets and test titles. The numeric `id` stays the internal key
+that the other endpoints take.
+
+Look a case up by its ID with `GET /api/cases/by-key/:key` (letter case
+does not matter; a deleted case returns HTTP 404):
+
+```sh
+curl -s $BASE/api/cases/by-key/acme-1 | jq '{id, case_key, title}'
 ```
 
 Edit a case with `PATCH /api/cases/:id` (send only the fields to
@@ -110,7 +134,9 @@ RUN_ID=$(curl -s -X POST $BASE/api/suites/$SUITE_ID/runs \
 The run name is optional; without one the API names it `Run <date>`.
 Record one result per case. `status` is `passed`, `failed`, `blocked`,
 or `skipped`, and the case must be part of the run, meaning it was in
-the suite when the run started:
+the suite when the run started. Name the case with `test_case_id` (its
+numeric id) or `case_key` (its readable ID, for example `"ACME-1"`);
+sending both for different cases returns HTTP 400:
 
 ```sh
 RESULT_ID=$(curl -s -X POST $BASE/api/runs/$RUN_ID/results \
@@ -118,6 +144,14 @@ RESULT_ID=$(curl -s -X POST $BASE/api/runs/$RUN_ID/results \
   -d "{\"test_case_id\": $CASE_ID, \"status\": \"failed\",
        \"note\": \"Confirmation page showed no order number on build 1.4.2.\"}" \
   | jq -r .id)
+```
+
+The same result, named by case ID:
+
+```sh
+curl -s -X POST $BASE/api/runs/$RUN_ID/results \
+  -H 'content-type: application/json' \
+  -d '{"case_key": "ACME-1", "status": "failed"}'
 ```
 
 Recording is an upsert keyed by run and case: posting again for the same
@@ -154,8 +188,8 @@ curl -s $BASE/api/runs/$RUN_ID | jq .summary
 ```
 
 `GET /api/runs/:id` returns the run, its `cases` (the run's own copy of
-each case as it was when the run started, with `test_case_id` and
-`case_version`), its `summary` (total cases in the
+each case as it was when the run started, with `test_case_id`,
+`case_key` and `case_version`), its `summary` (total cases in the
 run, and passed / failed / blocked / skipped / untested counts), and
 its `results`, each with an `attachment_count`.
 
@@ -187,14 +221,16 @@ curl -s -OJ "$BASE/api/runs/$RUN_ID/export?format=json"
 # saves caserra-checkout-regression-run-<id>-<run-name>.json
 ```
 
-- The case export has one row per active case, in suite order: ID,
-  title, description, priority, preconditions, steps (numbered, one
-  cell), expected result, requirement, automation spec and title,
-  version and last update. Archived cases are left out.
+- The case export has one row per active case, in suite order: case ID
+  (`ACME-1`), title, description, priority, preconditions, steps
+  (numbered, one cell), expected result, requirement, automation spec
+  and title, version, last update, and the internal numeric id.
+  Archived cases are left out.
 - The run export has one row per case in the run's own copy of its
   cases, so it shows the wording the tester saw even if a case changed
-  later. Each row has the status (`untested` when nothing was recorded),
-  the note, and the names of its evidence files. The JSON version adds
+  later. Each row starts with the case ID and has the status (`untested`
+  when nothing was recorded), the note, the names of its evidence files,
+  and the internal numeric id last. The JSON version adds
   the run's summary counts.
 - CSV files are UTF-8 with a byte order mark and CRLF line endings. A
   cell that starts with `=`, `+`, `-` or `@` gets a leading `'` so a
@@ -238,19 +274,20 @@ gets recorded, and troubleshooting.
 | Method | Path | What it does |
 | --- | --- | --- |
 | GET | `/health` | Liveness check: `{"ok":true}` |
-| GET / POST | `/api/projects` | List / create projects (`name` required) |
+| GET / POST | `/api/projects` | List / create projects (`name` required, `key` optional) |
 | GET | `/api/projects/:id` | One project |
 | GET / POST | `/api/projects/:id/suites` | Suites of a project / create one (`name` required) |
 | GET | `/api/suites/:id` | One suite |
 | GET / POST | `/api/suites/:id/cases` | Cases of a suite, in order / create one (`title` required) |
 | GET | `/api/suites/:id/cases/export` | Download the suite's cases: `?format=csv` (default) or `json` |
 | GET / PATCH / DELETE | `/api/cases/:id` | One test case |
+| GET | `/api/cases/by-key/:key` | One test case by its ID, e.g. `ACME-12` |
 | POST | `/api/cases/:id/move` | Move a case: `{"suite_id": <id>}` |
 | POST | `/api/cases/:id/reorder` | Reorder in suite: `{"direction":"up"\|"down"}` |
 | GET / POST | `/api/suites/:id/runs` | Runs of a suite, newest first / start a run |
 | GET / PATCH | `/api/runs/:id` | One run with summary and results / complete it |
 | GET | `/api/runs/:id/export` | Download the run's results: `?format=csv` (default) or `json` |
-| POST | `/api/runs/:id/results` | Record or update a result (upsert) |
+| POST | `/api/runs/:id/results` | Record or update a result (upsert; `test_case_id` or `case_key`) |
 | POST | `/api/suites/:id/automation-run` | Start a local Playwright run (202; 409 if one is running) |
 | GET | `/api/suites/:id/automation-runs` | Automation runs of a suite, newest first |
 | GET | `/api/automation-runs/:id` | One automation run with `log_tail` and mapping counts |

@@ -95,7 +95,7 @@ async function setup(suiteName: string) {
 async function createCase(suiteId: number, input: Record<string, unknown>) {
   const res = await post(`/api/suites/${suiteId}/cases`, { steps: [], ...input });
   expect(res.statusCode).toBe(201);
-  return JSON.parse(res.body) as { id: number };
+  return JSON.parse(res.body) as { id: number; case_key: string };
 }
 
 /** Parse the CSV these exports write (quoted cells, CRLF rows, BOM). */
@@ -161,7 +161,7 @@ describe("GET /api/suites/:id/cases/export", () => {
     expect(rows[0]).toEqual(SUITE_CASES_CSV_HEADER);
     expect(rows).toHaveLength(3); // header + 2 active cases, archived left out
     expect(rows[1].slice(0, 8)).toEqual([
-      String(first.id),
+      first.case_key,
       "Pay with card",
       "",
       "high",
@@ -171,6 +171,9 @@ describe("GET /api/suites/:id/cases/export", () => {
       "BOWP-101",
     ]);
     expect(rows[2][1]).toBe("'=cmd|' /C calc'!A0");
+    // The readable ID leads the row; the internal id is the last column.
+    expect(first.case_key).toMatch(/^[A-Z][A-Z0-9]+-1$/);
+    expect(rows[1][SUITE_CASES_CSV_HEADER.length - 1]).toBe(String(first.id));
   });
 
   it("downloads the same cases as JSON with steps as an array", async () => {
@@ -185,6 +188,7 @@ describe("GET /api/suites/:id/cases/export", () => {
     expect(body.cases).toHaveLength(1);
     // JSON keeps the text exactly; the formula guard is for spreadsheets only.
     expect(body.cases[0]).toMatchObject({ title: "=1+1", steps: ["One", "Two"], version: 1 });
+    expect(body.cases[0].case_key).toMatch(/^[A-Z][A-Z0-9]+-1$/);
   });
 
   it("exports a header row only for an empty suite", async () => {
@@ -244,12 +248,13 @@ describe("GET /api/runs/:id/export", () => {
     const rows = parseCsv(res.body);
     expect(rows[0]).toEqual(RUN_RESULTS_CSV_HEADER);
     expect(rows.slice(1).map((r) => [r[0], r[1], r[6], r[7], r[8]])).toEqual([
-      [String(login.id), "Login", "failed", "Button stays disabled, see screenshot", "login.txt"],
-      [String(search.id), "Search", "passed", "", ""],
-      [String(cart.id), "Cart", "untested", "", ""],
+      [login.case_key, "Login", "failed", "Button stays disabled, see screenshot", "login.txt"],
+      [search.case_key, "Search", "passed", "", ""],
+      [cart.case_key, "Cart", "untested", "", ""],
     ]);
     expect(rows[1][4]).toBe("1. Open\n2. Sign in");
     expect(rows[1][9]).toBe("1");
+    expect(rows[1][10]).toBe(String(login.id));
   });
 
   it("exports JSON with the run summary", async () => {
@@ -272,6 +277,7 @@ describe("GET /api/runs/:id/export", () => {
       untested: 1,
     });
     expect(body.results.map((r: { status: string }) => r.status)).toEqual(["blocked", "untested"]);
+    expect(body.results[0]).toMatchObject({ test_case_id: a.id, case_key: a.case_key });
   });
 
   it("answers 404 for an unknown run and 400 for an unknown format", async () => {

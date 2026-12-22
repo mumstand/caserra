@@ -19,6 +19,8 @@ Playwright repos, with no simple tool holding them together.
 
 - **Author test cases** — steps, expected results, priority, and
   preconditions, organised by suite and linked to a requirement or story.
+  Every case gets a readable ID per project, such as `CHK-12`, that never
+  changes and shows up in runs and exports.
 - **Run executions** — record pass, fail, blocked, and skipped per case,
   with notes and evidence attached to each result.
 - **Track coverage** — see at a glance which cases exist, which ran, and

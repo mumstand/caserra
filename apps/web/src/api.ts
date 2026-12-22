@@ -17,6 +17,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export interface Project {
   id: number;
+  /** Prefix of every case ID in the project, e.g. "CHK" for CHK-12. */
+  key: string;
   name: string;
   description: string;
   created_at: string;
@@ -34,6 +36,8 @@ export type Priority = "low" | "medium" | "high";
 
 export interface TestCase {
   id: number;
+  /** Readable ID such as "CHK-12". Assigned once, never changes. */
+  case_key: string;
   suite_id: number;
   title: string;
   description: string;
@@ -48,7 +52,10 @@ export interface TestCase {
   created_at: string;
 }
 
-export type CaseInput = Omit<TestCase, "id" | "suite_id" | "created_at" | "sort_order">;
+export type CaseInput = Omit<
+  TestCase,
+  "id" | "case_key" | "suite_id" | "created_at" | "sort_order"
+>;
 
 export interface RunSummary {
   total: number;
@@ -115,6 +122,7 @@ export interface RunCase {
   id: number;
   run_id: number;
   test_case_id: number;
+  case_key: string;
   case_version: number;
   title: string;
   description: string;
@@ -154,10 +162,11 @@ export function formatFileSize(bytes: number): string {
 
 export const api = {
   listProjects: () => request<Project[]>("/api/projects"),
-  createProject: (name: string, description: string) =>
+  /** `key` is optional; the API derives one from the name when it is empty. */
+  createProject: (name: string, description: string, key = "") =>
     request<Project>("/api/projects", {
       method: "POST",
-      body: JSON.stringify({ name, description }),
+      body: JSON.stringify(key ? { name, description, key } : { name, description }),
     }),
   getProject: (id: number) => request<Project>(`/api/projects/${id}`),
   listSuites: (projectId: number) => request<Suite[]>(`/api/projects/${projectId}/suites`),

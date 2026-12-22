@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { backfillCaseKeys } from "./caseKeys.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // dist/ sits one level below src/ after build; the migrations live next to it.
@@ -12,7 +13,16 @@ const MIGRATIONS = [
   "004_automation.sql",
   "005_run_snapshots.sql",
   "006_job_integrity.sql",
+  "007_case_ids.sql",
 ];
+
+/**
+ * Data steps that SQL alone cannot do, run right after the migration of
+ * the same name and inside its transaction.
+ */
+const MIGRATION_STEPS: Record<string, (conn: DatabaseSync) => void> = {
+  "007_case_ids.sql": backfillCaseKeys,
+};
 
 function migrationPath(name: string): string {
   const built = join(here, "..", "migrations", name);
@@ -43,6 +53,7 @@ function applyMigration(conn: DatabaseSync, name: string): void {
     conn.exec("BEGIN");
     try {
       conn.exec(readFileSync(migrationPath(name), "utf-8"));
+      MIGRATION_STEPS[name]?.(conn);
       const broken = conn.prepare("PRAGMA foreign_key_check").all();
       if (broken.length > 0) {
         throw new Error(

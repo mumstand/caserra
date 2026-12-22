@@ -1,5 +1,6 @@
 import { getDb } from "./db.js";
 import { snapshotRunCases } from "./runCases.js";
+import { allocateCaseKey } from "./caseKeys.js";
 
 const DEMO_CASES = [
   {
@@ -81,10 +82,11 @@ function main(): void {
   }
 
   const { lastInsertRowid: projectId } = db
-    .prepare("INSERT INTO projects (name, description) VALUES (?, ?)")
+    .prepare("INSERT INTO projects (name, description, key) VALUES (?, ?, ?)")
     .run(
       "Caserra Demo",
       "Example project that ships with Caserra so you can click through the app on day one.",
+      "CAS",
     );
   const { lastInsertRowid: suiteId } = db
     .prepare("INSERT INTO suites (project_id, name, description) VALUES (?, ?, ?)")
@@ -96,12 +98,13 @@ function main(): void {
     const { lastInsertRowid } = db
       .prepare(
         `INSERT INTO test_cases
-           (suite_id, title, description, priority, preconditions, steps, expected_result,
-            requirement_link, automation_spec, automation_title, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (suite_id, case_key, title, description, priority, preconditions, steps,
+            expected_result, requirement_link, automation_spec, automation_title, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         suiteId,
+        allocateCaseKey(db, Number(suiteId)),
         c.title,
         c.description,
         c.priority,

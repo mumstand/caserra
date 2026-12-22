@@ -93,12 +93,13 @@ Fastify 5 on Node.js 22+, TypeScript, ESM. Module map:
 | `src/routes.ts` | All HTTP endpoints: projects, suites, cases (incl. move/reorder/archive), runs, results, attachments, automation runs. Validation and error shape `{ "error": ... }` live here |
 | `src/db.ts` | Single `node:sqlite` connection (built into Node, no native module), migration runner with per-migration transaction + foreign-key check |
 | `src/runCases.ts` | Run case snapshots: copy a suite's active cases into a run at creation, in one transaction |
+| `src/caseKeys.ts` | Readable case IDs: project key rules and derivation, per-project case number allocation, migration 007 backfill |
 | `src/summary.ts` | Pure run-summary counting (total/passed/failed/blocked/skipped/untested) |
 | `src/uploads.ts` | Evidence storage: server-generated file names, metadata rows, 10 MiB limit, delete removes row + file |
 | `src/runner.ts` | Automation runner: spawn Playwright, stream log, parse JSON report, map tests to cases, attach log/report/screenshots as evidence |
 | `src/static.ts` | Serves `apps/web/dist` via Fastify's not-found handler; API paths keep JSON 404s; path traversal cannot escape the dist directory; hashed assets get immutable caching |
 | `src/seed.ts` | Idempotent demo seed (project, smoke suite, 4 cases, 1 completed run); skips when data exists |
-| `migrations/*.sql` | Schema history 001–005, applied once, tracked in `schema_migrations` |
+| `migrations/*.sql` | Schema history 001–007, applied once, tracked in `schema_migrations`; a migration may have a data step in TypeScript (007: `backfillCaseKeys`) run in the same transaction |
 
 The database API is **synchronous** (`DatabaseSync`). That is a
 conscious simplification: one process, one connection, no connection
@@ -197,8 +198,15 @@ erDiagram
     results ||--o{ attachments : "evidence on"
     automation_runs |o--|| runs : creates
 
+    projects {
+        int id PK
+        string key UK "case ID prefix, fixed"
+        int next_case_number
+        string name
+    }
     test_cases {
         int id PK
+        string case_key UK "e.g. CHK-12, never changes"
         string title
         string priority "low|medium|high"
         string steps "JSON array"
@@ -212,6 +220,7 @@ erDiagram
     run_cases {
         int run_id FK
         int test_case_id FK
+        string case_key
         int case_version
         string title "snapshot copy of case fields"
     }
@@ -242,6 +251,11 @@ Design points that matter:
   summaries, result recording, and automation mapping all read the
   snapshot, so editing, moving, or archiving a case later never rewrites
   a past run.
+- **Case IDs are assigned once.** A case gets `<project key>-<n>` when
+  it is created, from a per-project counter, in the same transaction as
+  the insert. Edits, moves (even across projects) and archiving keep
+  it; numbers are never reused; project keys cannot be changed. Runs
+  copy the ID into `run_cases`, and results can be recorded by it.
 - **Delete is archive.** `test_cases.archived_at` hides a case from its
   suite; results and evidence survive. `results.test_case_id` does not
   cascade.
@@ -389,8 +403,9 @@ the first post-v0.1 item before any networked deployment.
 - **Vitest suites** beside the API code (`apps/api/src/__tests__/`),
   each against a throwaway SQLite file: run summary, case authoring,
   attachments, automation report parsing/mapping, static serving,
-  runs/snapshots/archive behaviour, and browser-request security
-  (67 tests at the time of writing).
+  runs/snapshots/archive behaviour, browser-request security, export,
+  and case IDs including the migration of existing data (92 tests at
+  the time of writing).
 - **Docs examples are executable claims**: the `curl` flows in
   [api.md](api.md) and the Docker stage sequence are re-run against the
   code before release.
