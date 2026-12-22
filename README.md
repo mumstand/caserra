@@ -26,6 +26,8 @@ Playwright repos, with no simple tool holding them together.
 - **Run automation** — Playwright tests run directly from Caserra
   through a local runner, and results land on the matching cases in a
   normal run, alongside your manual runs.
+- **Export** — download a suite's cases or a run's results as CSV for
+  Excel or Google Sheets, or as JSON.
 - **Script it** — the web UI is a thin client over a small JSON API, so
   creating cases, recording results, and starting automation runs can
   all be scripted with `curl`.

@@ -23,6 +23,14 @@ import {
   parseRunCaseSteps,
   runHasCase,
 } from "./runCases.js";
+import {
+  attachmentDisposition,
+  EXPORT_FORMATS,
+  exportRunResults,
+  exportSuiteCases,
+  isExportFormat,
+  type ExportFile,
+} from "./export.js";
 
 const PRIORITIES = ["low", "medium", "high"] as const;
 const RESULT_STATUSES: ResultStatus[] = ["passed", "failed", "blocked", "skipped"];
@@ -149,6 +157,29 @@ function runWriteBlock(db: ReturnType<typeof getDb>, runId: number): string | nu
   return null;
 }
 
+/** Read ?format= (default csv); answers 400 and returns null when unknown. */
+function exportFormat(
+  reply: FastifyReply,
+  query: { format?: unknown },
+): "csv" | "json" | null {
+  const format = query.format ?? "csv";
+  if (!isExportFormat(format)) {
+    badRequest(
+      reply,
+      `Query 'format' must be ${EXPORT_FORMATS.join(" or ")} (for example ?format=csv)`,
+    );
+    return null;
+  }
+  return format;
+}
+
+function sendExport(reply: FastifyReply, file: ExportFile) {
+  reply.header("Content-Type", file.contentType);
+  reply.header("Content-Disposition", attachmentDisposition(file.filename));
+  reply.header("Cache-Control", "no-store");
+  return reply.send(file.body);
+}
+
 function requireFields(
   reply: FastifyReply,
   body: Record<string, unknown>,
@@ -254,6 +285,23 @@ export function registerRoutes(app: FastifyInstance): void {
         )
         .all(Number(req.params.id)) as unknown as TestCaseRow[];
       return rows.map(parseSteps);
+    },
+  );
+
+  // Download a suite's active cases: ?format=csv (default) or json.
+  app.get(
+    "/api/suites/:id/cases/export",
+    async (
+      req: FastifyRequest<{ Params: { id: string }; Querystring: { format?: string } }>,
+      reply,
+    ) => {
+      const suite = db.prepare("SELECT * FROM suites WHERE id = ?").get(Number(req.params.id)) as
+        | { id: number; project_id: number; name: string }
+        | undefined;
+      if (!suite) return notFound(reply, "Suite");
+      const format = exportFormat(reply, req.query ?? {});
+      if (!format) return;
+      return sendExport(reply, exportSuiteCases(db, suite, format));
     },
   );
 
@@ -572,6 +620,27 @@ export function registerRoutes(app: FastifyInstance): void {
             WHERE r.run_id = ? ORDER BY a.id`,
         )
         .all(Number(req.params.id));
+    },
+  );
+
+  // Download a run's results against its own copy of the cases:
+  // ?format=csv (default) or json.
+  app.get(
+    "/api/runs/:id/export",
+    async (
+      req: FastifyRequest<{ Params: { id: string }; Querystring: { format?: string } }>,
+      reply,
+    ) => {
+      const run = db.prepare("SELECT * FROM runs WHERE id = ?").get(Number(req.params.id)) as
+        | { id: number; suite_id: number; name: string; status: string; created_at: string; completed_at: string | null }
+        | undefined;
+      if (!run) return notFound(reply, "Run");
+      const format = exportFormat(reply, req.query ?? {});
+      if (!format) return;
+      const suite = db.prepare("SELECT name FROM suites WHERE id = ?").get(run.suite_id) as
+        | { name: string }
+        | undefined;
+      return sendExport(reply, exportRunResults(db, run, suite?.name ?? "", format));
     },
   );
 

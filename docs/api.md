@@ -174,6 +174,33 @@ available, and repeating completion keeps the first `completed_at`.
 Start a new run for a retest. Starting a run on a suite with no active
 cases returns HTTP 400.
 
+## Export to a spreadsheet
+
+Download a suite's test cases or a run's results as CSV (opens in Excel,
+Google Sheets and LibreOffice) or JSON. `format` is `csv` (default) or
+`json`; anything else returns HTTP 400.
+
+```sh
+curl -s -OJ "$BASE/api/suites/$SUITE_ID/cases/export"
+# saves caserra-checkout-regression-cases-<date>.csv
+curl -s -OJ "$BASE/api/runs/$RUN_ID/export?format=json"
+# saves caserra-checkout-regression-run-<id>-<run-name>.json
+```
+
+- The case export has one row per active case, in suite order: ID,
+  title, description, priority, preconditions, steps (numbered, one
+  cell), expected result, requirement, automation spec and title,
+  version and last update. Archived cases are left out.
+- The run export has one row per case in the run's own copy of its
+  cases, so it shows the wording the tester saw even if a case changed
+  later. Each row has the status (`untested` when nothing was recorded),
+  the note, and the names of its evidence files. The JSON version adds
+  the run's summary counts.
+- CSV files are UTF-8 with a byte order mark and CRLF line endings. A
+  cell that starts with `=`, `+`, `-` or `@` gets a leading `'` so a
+  spreadsheet shows it as text instead of running it as a formula; the
+  JSON export keeps the text exactly.
+
 ## Automation runs
 
 Start a local Playwright run for a suite (the demo suite from
@@ -216,11 +243,13 @@ gets recorded, and troubleshooting.
 | GET / POST | `/api/projects/:id/suites` | Suites of a project / create one (`name` required) |
 | GET | `/api/suites/:id` | One suite |
 | GET / POST | `/api/suites/:id/cases` | Cases of a suite, in order / create one (`title` required) |
+| GET | `/api/suites/:id/cases/export` | Download the suite's cases: `?format=csv` (default) or `json` |
 | GET / PATCH / DELETE | `/api/cases/:id` | One test case |
 | POST | `/api/cases/:id/move` | Move a case: `{"suite_id": <id>}` |
 | POST | `/api/cases/:id/reorder` | Reorder in suite: `{"direction":"up"\|"down"}` |
 | GET / POST | `/api/suites/:id/runs` | Runs of a suite, newest first / start a run |
 | GET / PATCH | `/api/runs/:id` | One run with summary and results / complete it |
+| GET | `/api/runs/:id/export` | Download the run's results: `?format=csv` (default) or `json` |
 | POST | `/api/runs/:id/results` | Record or update a result (upsert) |
 | POST | `/api/suites/:id/automation-run` | Start a local Playwright run (202; 409 if one is running) |
 | GET | `/api/suites/:id/automation-runs` | Automation runs of a suite, newest first |
