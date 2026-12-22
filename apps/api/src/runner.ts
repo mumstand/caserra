@@ -484,10 +484,15 @@ export function finishRun(
       `.`;
     // The mapping summary always lands in the job log, even when no case
     // matched and there is no result to attach evidence to (ARCH-05).
+    // finishRun creates the log directory itself rather than relying on
+    // startAutomationRun having done it, and a failed append is reported
+    // through evidence_error instead of being dropped.
+    const evidenceErrors: string[] = [];
     try {
+      mkdirSync(automationLogsDir(), { recursive: true });
       appendFileSync(automationLogPath(automationRunId), `\n${summaryLine}\n`);
-    } catch {
-      // Log append failure is reported through evidence_error below.
+    } catch (err) {
+      evidenceErrors.push(`job log: ${(err as Error).message}`);
     }
     const logContent = readAutomationLog(automationRunId);
     const logData = truncateToLimit(Buffer.from(logContent, "utf-8"));
@@ -509,7 +514,6 @@ export function finishRun(
     // Evidence storage failures must not hide recorded results, and
     // recorded results must not hide evidence failures (ARCH-04): the
     // job completes with evidence_error set, shown separately in the UI.
-    const evidenceErrors: string[] = [];
     const storeEvidence = (
       resultId: number,
       filename: string,

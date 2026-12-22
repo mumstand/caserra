@@ -11,9 +11,16 @@ import type { FastifyInstance } from "fastify";
 let app: FastifyInstance;
 let dir: string;
 let db: import("node:sqlite").DatabaseSync;
+let originalCwd: string;
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "caserra-arch-review-test-"));
+  // The runner writes job logs under <cwd>/data/automation-logs. Run from
+  // a fresh temp directory so these tests never depend on, or write into,
+  // a developer's real data folder (AT-08 used to pass only where that
+  // folder already existed).
+  originalCwd = process.cwd();
+  process.chdir(dir);
   process.env.CASERRA_DB = join(dir, "test.db");
   process.env.CASERRA_UPLOADS_DIR = join(dir, "uploads");
   const Fastify = (await import("fastify")).default;
@@ -32,6 +39,7 @@ afterAll(async () => {
   await app.close();
   const { closeDb } = await import("../db.js");
   closeDb();
+  process.chdir(originalCwd);
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -166,6 +174,35 @@ describe("ARCH-04/05: job-level status", () => {
       (await app.inject({ method: "GET", url: `/api/runs/${job.runId}` })).body,
     );
     expect(detail.summary.untested).toBe(1);
+    rmSync(jobArtifactsDir(job.jobId), { recursive: true, force: true });
+  });
+
+  it("job log failure is visible, results kept (AT-08b)", async () => {
+    const { suiteId } = await setupLinkedSuite("Log fail");
+    const { finishRun, jobArtifactsDir } = await import("../runner.js");
+    const job = await createJob(suiteId);
+    mkdirSync(jobArtifactsDir(job.jobId), { recursive: true });
+    writeFileSync(join(jobArtifactsDir(job.jobId), "report.json"), reportJson("sample test", "passed"));
+    // A file where the log directory should be makes the summary append fail.
+    const workDir = mkdtempSync(join(tmpdir(), "caserra-cwd-"));
+    mkdirSync(join(workDir, "data"), { recursive: true });
+    writeFileSync(join(workDir, "data", "automation-logs"), "blocker");
+    const previousCwd = process.cwd();
+    process.chdir(workDir);
+    try {
+      finishRun(db, job.jobId, job.runId, 0);
+    } finally {
+      process.chdir(previousCwd);
+      rmSync(workDir, { recursive: true, force: true });
+    }
+    const row = jobRow(job.jobId);
+    expect(row.status).toBe("completed");
+    expect(row.mapped_count).toBe(1);
+    expect(row.evidence_error).toContain("job log");
+    const detail = JSON.parse(
+      (await app.inject({ method: "GET", url: `/api/runs/${job.runId}` })).body,
+    );
+    expect(detail.summary.passed).toBe(1);
     rmSync(jobArtifactsDir(job.jobId), { recursive: true, force: true });
   });
 
