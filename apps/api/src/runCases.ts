@@ -10,6 +10,8 @@ export interface RunCaseRow {
   id: number;
   run_id: number;
   test_case_id: number;
+  /** The case's readable ID, such as "CHK-12" (migration 007). */
+  case_key: string;
   case_version: number;
   title: string;
   description: string;
@@ -28,9 +30,10 @@ export function snapshotRunCases(db: DatabaseSync, runId: number, suiteId: numbe
   const { changes } = db
     .prepare(
       `INSERT OR IGNORE INTO run_cases
-         (run_id, test_case_id, case_version, title, description, priority, preconditions,
-          steps, expected_result, requirement_link, automation_spec, automation_title, sort_order)
-       SELECT ?, id, version, title, description, priority, preconditions,
+         (run_id, test_case_id, case_key, case_version, title, description, priority,
+          preconditions, steps, expected_result, requirement_link, automation_spec,
+          automation_title, sort_order)
+       SELECT ?, id, case_key, version, title, description, priority, preconditions,
               steps, expected_result, requirement_link, automation_spec, automation_title,
               sort_order
          FROM test_cases

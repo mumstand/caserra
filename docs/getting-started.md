@@ -87,8 +87,9 @@ it prints that it is skipping the seed and changes nothing.
 1. On **Projects**, open **Caserra Demo**.
 2. Open **Smoke suite**. It has four cases, in order:
    *Login with valid credentials*, *Login with wrong password shows an
-   error*, *Create a new test case*, and *Run summary counts results*.
-   Each case shows its priority, requirement link (`DEMO-101` …
+   error*, *Create a new test case*, and *Run summary counts results*,
+   with the case IDs `CAS-1` to `CAS-4` (the demo project's key is
+   `CAS`). Each case shows its priority, requirement link (`DEMO-101` …
    `DEMO-104`), preconditions, steps, and expected result. The first two
    cases also show an automation link (`demo.spec.ts` plus a test title).
 3. Under **Runs**, open **Smoke run #1**. It is already completed, with
@@ -106,8 +107,11 @@ before each release.
 
 ### 1. Create the project and suite
 
-1. On **Projects**, under **New project**, enter name `Acme Shop` and a
-   short description, then **Create project**.
+1. On **Projects**, under **New project**, enter name `Acme Shop`, a
+   short description and the key `ACME`, then **Create project**. The
+   key starts every case ID in the project (`ACME-1`, `ACME-2`, ...).
+   It is optional (left empty, Caserra makes one from the name, here
+   `AS`) and cannot be changed later, so IDs people copy stay valid.
 2. Open **Acme Shop**. Under **New suite**, enter name
    `Checkout regression`, then **Create suite**.
 3. Open **Checkout regression**.
@@ -133,6 +137,11 @@ Add two more the same way, for example:
 - *Declined card shows an error and keeps the cart* (High, `SHOP-215`)
 - *Coupon code applies a discount* (Medium, `SHOP-216`)
 
+Each new case gets the next case ID in the project, shown in front of
+its title: `ACME-1`, `ACME-2`, `ACME-3`. Use the ID in tickets, bug
+reports and test titles; **Find a case** above the list filters the
+suite by ID or title.
+
 Useful authoring details:
 
 - **Requirement link** is free text. A value starting with `http://` or
@@ -142,8 +151,11 @@ Useful authoring details:
   is the order cases are listed in a run.
 - **Move to…** moves a case to another suite in the same project. It
   appears only when the project has another suite.
-- **Delete** removes the case, its results, and any evidence files
-  attached to those results. There is no undo.
+- A case ID never changes: editing, reordering, moving or deleting the
+  case keeps it, and a number is never given to another case.
+- **Delete** archives the case: it leaves the suite and is not part of
+  new runs, while past runs keep their copy of it, its results and its
+  evidence files. There is no undo in the UI.
 - Leave **Automation spec** and **Automation test title** empty for
   manual-only cases. [Automation](automation.md) explains the pair.
 

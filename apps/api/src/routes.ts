@@ -31,6 +31,15 @@ import {
   isExportFormat,
   type ExportFile,
 } from "./export.js";
+import {
+  allocateCaseKey,
+  isValidProjectKey,
+  normalizeCaseKey,
+  normalizeProjectKey,
+  PROJECT_KEY_RULE,
+  projectKeyTaken,
+  suggestProjectKey,
+} from "./caseKeys.js";
 
 const PRIORITIES = ["low", "medium", "high"] as const;
 const RESULT_STATUSES: ResultStatus[] = ["passed", "failed", "blocked", "skipped"];
@@ -39,6 +48,8 @@ type Priority = (typeof PRIORITIES)[number];
 
 interface TestCaseRow {
   id: number;
+  /** Readable ID such as "CHK-12"; never changes (migration 007). */
+  case_key: string;
   suite_id: number;
   title: string;
   description: string;
@@ -120,17 +131,17 @@ function validateAutomationLink(
   }
   const dup = db
     .prepare(
-      `SELECT id, title FROM test_cases
+      `SELECT id, case_key, title FROM test_cases
         WHERE suite_id = ? AND archived_at IS NULL
           AND automation_spec = ? AND automation_title = ?
           AND (? IS NULL OR id != ?) LIMIT 1`,
     )
     .get(suiteId, spec, title, excludeCaseId, excludeCaseId) as
-    | { id: number; title: string }
+    | { id: number; case_key: string; title: string }
     | undefined;
   if (dup) {
     return {
-      error: `Case #${dup.id} ("${dup.title}") in this suite already links ${spec} — "${title}". One Playwright test maps to one case per suite.`,
+      error: `Case ${dup.case_key} ("${dup.title}") in this suite already links ${spec} — "${title}". One Playwright test maps to one case per suite.`,
       code: 409,
     };
   }
@@ -208,9 +219,24 @@ export function registerRoutes(app: FastifyInstance): void {
   app.post("/api/projects", async (req: FastifyRequest, reply: FastifyReply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     if (!requireFields(reply, body, ["name"])) return;
+    // The project key prefixes every case ID in the project (CHK-1, CHK-2,
+    // ...). It is optional here (derived from the name when left out) and
+    // fixed once the project exists.
+    let key: string;
+    if (body.key === undefined || body.key === null || body.key === "") {
+      key = suggestProjectKey(db, body.name as string);
+    } else {
+      if (typeof body.key !== "string" || !isValidProjectKey(normalizeProjectKey(body.key))) {
+        return badRequest(reply, `Field 'key' must be ${PROJECT_KEY_RULE}`);
+      }
+      key = normalizeProjectKey(body.key);
+      if (projectKeyTaken(db, key)) {
+        return conflict(reply, `Project key ${key} is already used by another project`);
+      }
+    }
     const { lastInsertRowid } = db
-      .prepare("INSERT INTO projects (name, description) VALUES (?, ?)")
-      .run(body.name as string, (body.description as string | undefined) ?? "");
+      .prepare("INSERT INTO projects (name, description, key) VALUES (?, ?, ?)")
+      .run(body.name as string, (body.description as string | undefined) ?? "", key);
     return reply
       .code(201)
       .send(db.prepare("SELECT * FROM projects WHERE id = ?").get(lastInsertRowid));
@@ -332,30 +358,56 @@ export function registerRoutes(app: FastifyInstance): void {
           .prepare("SELECT COALESCE(MAX(sort_order), 0) AS m FROM test_cases WHERE suite_id = ?")
           .get(Number(req.params.id)) as { m: number }
       ).m;
-      const { lastInsertRowid } = db
-        .prepare(
-          `INSERT INTO test_cases
-             (suite_id, title, description, priority, preconditions, steps, expected_result,
-              requirement_link, automation_spec, automation_title, sort_order)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          Number(req.params.id),
-          body.title as string,
-          (body.description as string | undefined) ?? "",
-          priority,
-          (body.preconditions as string | undefined) ?? "",
-          JSON.stringify(steps),
-          (body.expected_result as string | undefined) ?? "",
-          (body.requirement_link as string | undefined) ?? "",
-          link.spec,
-          link.title,
-          maxOrder + 1,
-        );
+      // The case ID and the insert share a transaction, so a failed insert
+      // never uses up a number.
+      let newId: number;
+      db.exec("BEGIN");
+      try {
+        const caseKey = allocateCaseKey(db, Number(req.params.id));
+        const { lastInsertRowid } = db
+          .prepare(
+            `INSERT INTO test_cases
+               (suite_id, case_key, title, description, priority, preconditions, steps,
+                expected_result, requirement_link, automation_spec, automation_title, sort_order)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            Number(req.params.id),
+            caseKey,
+            body.title as string,
+            (body.description as string | undefined) ?? "",
+            priority,
+            (body.preconditions as string | undefined) ?? "",
+            JSON.stringify(steps),
+            (body.expected_result as string | undefined) ?? "",
+            (body.requirement_link as string | undefined) ?? "",
+            link.spec,
+            link.title,
+            maxOrder + 1,
+          );
+        newId = Number(lastInsertRowid);
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
       const row = db
         .prepare("SELECT * FROM test_cases WHERE id = ?")
-        .get(lastInsertRowid) as unknown as TestCaseRow;
+        .get(newId) as unknown as TestCaseRow;
       return reply.code(201).send(parseSteps(row));
+    },
+  );
+
+  // Look a case up by its readable ID, for example /api/cases/by-key/CHK-12
+  // (case does not matter). Archived cases answer 404, like /api/cases/:id.
+  app.get(
+    "/api/cases/by-key/:key",
+    async (req: FastifyRequest<{ Params: { key: string } }>, reply) => {
+      const row = db
+        .prepare("SELECT * FROM test_cases WHERE case_key = ? AND archived_at IS NULL")
+        .get(normalizeCaseKey(req.params.key)) as TestCaseRow | undefined;
+      if (!row) return notFound(reply, "Test case");
+      return parseSteps(row);
     },
   );
 
@@ -677,10 +729,28 @@ export function registerRoutes(app: FastifyInstance): void {
       const block = runWriteBlock(db, run.id);
       if (block) return conflict(reply, block);
       const body = (req.body ?? {}) as Record<string, unknown>;
+      // A case is named by its internal id (test_case_id) or by its
+      // readable ID (case_key, for example "CHK-12"), looked up in the
+      // run's own copy of its cases.
+      if (typeof body.case_key === "string" && body.case_key.trim() !== "") {
+        const found = db
+          .prepare("SELECT test_case_id FROM run_cases WHERE run_id = ? AND case_key = ?")
+          .get(run.id, normalizeCaseKey(body.case_key)) as { test_case_id: number } | undefined;
+        if (!found) {
+          return badRequest(
+            reply,
+            `Case ${normalizeCaseKey(body.case_key)} is not part of this run (only cases in the suite when the run started are)`,
+          );
+        }
+        if (body.test_case_id !== undefined && body.test_case_id !== found.test_case_id) {
+          return badRequest(reply, "Fields 'test_case_id' and 'case_key' name different cases");
+        }
+        body.test_case_id = found.test_case_id;
+      }
       if (typeof body.test_case_id !== "number" || !RESULT_STATUSES.includes(body.status as ResultStatus)) {
         return badRequest(
           reply,
-          "Fields 'test_case_id' (number) and 'status' (passed, failed, blocked, skipped) are required",
+          "Fields 'test_case_id' (number) or 'case_key' (for example \"CHK-12\"), and 'status' (passed, failed, blocked, skipped) are required",
         );
       }
       if (!runHasCase(db, run.id, body.test_case_id)) {

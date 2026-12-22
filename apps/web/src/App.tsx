@@ -92,6 +92,7 @@ function ProjectsView({ onOpen }: { onOpen: (id: number) => void }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [key, setKey] = useState("");
 
   const load = useCallback(() => run(async () => setProjects(await api.listProjects())), [run]);
   useEffect(() => {
@@ -101,9 +102,10 @@ function ProjectsView({ onOpen }: { onOpen: (id: number) => void }) {
   function submit(e: FormEvent) {
     e.preventDefault();
     void run(async () => {
-      await api.createProject(name.trim(), description.trim());
+      await api.createProject(name.trim(), description.trim(), key.trim());
       setName("");
       setDescription("");
+      setKey("");
       await load();
     });
   }
@@ -123,6 +125,9 @@ function ProjectsView({ onOpen }: { onOpen: (id: number) => void }) {
             <a href="#" onClick={(e) => { e.preventDefault(); onOpen(p.id); }}>
               {p.name}
             </a>
+            <span className="badge" title="Case IDs in this project start with this key">
+              {p.key}
+            </span>
           </h3>
           {p.description && <p>{p.description}</p>}
         </div>
@@ -137,6 +142,22 @@ function ProjectsView({ onOpen }: { onOpen: (id: number) => void }) {
           Description
           <input value={description} onChange={(e) => setDescription(e.target.value)} />
         </label>
+        <label>
+          Key (optional)
+          <input
+            value={key}
+            onChange={(e) => setKey(e.target.value.toUpperCase())}
+            placeholder="e.g. CHK"
+            maxLength={10}
+            pattern="[A-Za-z][A-Za-z0-9]{1,9}"
+            title="2 to 10 letters or digits, starting with a letter"
+            aria-describedby="project-key-hint"
+          />
+        </label>
+        <p className="muted" id="project-key-hint">
+          Case IDs in this project start with the key, like CHK-1, CHK-2. Leave it empty to
+          make one from the name. The key cannot be changed later.
+        </p>
         <button type="submit">Create project</button>
       </form>
     </>
@@ -187,7 +208,14 @@ function ProjectView({
   return (
     <>
       <p><a href="#" onClick={(e) => { e.preventDefault(); onBack(); }}>← All projects</a></p>
-      <h2>{project ? project.name : "Project"}</h2>
+      <h2>
+        {project ? project.name : "Project"}
+        {project && (
+          <span className="badge" title="Case IDs in this project start with this key">
+            {project.key}
+          </span>
+        )}
+      </h2>
       {project?.description && <p className="muted">{project.description}</p>}
       {error && <div className="error">{error}</div>}
       <h3>Suites</h3>
@@ -245,6 +273,8 @@ function SuiteView({
   const [expected, setExpected] = useState("");
   const [runName, setRunName] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [editingKey, setEditingKey] = useState("");
+  const [caseFilter, setCaseFilter] = useState("");
   const [automation, setAutomation] = useState<AutomationRunDetail | null>(null);
   const [automationBusy, setAutomationBusy] = useState(false);
 
@@ -323,6 +353,7 @@ function SuiteView({
 
   function startEdit(c: TestCase) {
     setEditingId(c.id);
+    setEditingKey(c.case_key);
     setTitle(c.title);
     setDescription(c.description);
     setPriority(c.priority);
@@ -335,7 +366,7 @@ function SuiteView({
   }
 
   function removeCase(c: TestCase) {
-    if (!window.confirm(`Delete test case "${c.title}"?`)) return;
+    if (!window.confirm(`Delete test case ${c.case_key} "${c.title}"?`)) return;
     void run(async () => {
       await api.deleteCase(c.id);
       await load();
@@ -357,6 +388,18 @@ function SuiteView({
   }
 
   const otherSuites = suites.filter((s) => s.id !== suiteId);
+
+  // Filter by case ID or title; `i` stays the case's place in the full
+  // list so the reorder buttons keep working while a filter is on.
+  const filterText = caseFilter.trim().toLowerCase();
+  const visibleCases = cases
+    .map((c, i) => ({ c, i }))
+    .filter(
+      ({ c }) =>
+        filterText === "" ||
+        c.case_key.toLowerCase().includes(filterText) ||
+        c.title.toLowerCase().includes(filterText),
+    );
 
   function startRun(e: FormEvent) {
     e.preventDefault();
@@ -406,9 +449,24 @@ function SuiteView({
           </a>
         </p>
       )}
-      {cases.map((c, i) => (
+      {cases.length > 0 && (
+        <label className="case-filter">
+          Find a case
+          <input
+            type="search"
+            value={caseFilter}
+            onChange={(e) => setCaseFilter(e.target.value)}
+            placeholder="ID or title, e.g. CHK-12"
+          />
+        </label>
+      )}
+      {cases.length > 0 && visibleCases.length === 0 && (
+        <p className="muted">No case in this suite matches "{caseFilter.trim()}".</p>
+      )}
+      {visibleCases.map(({ c, i }) => (
         <div className="card" key={c.id}>
           <h3>
+            <span className="case-key">{c.case_key}</span>
             {c.title}
             <span className="badge">{c.priority}</span>
           </h3>
@@ -479,7 +537,7 @@ function SuiteView({
           </div>
         </div>
       ))}
-      <h3>{editingId !== null ? "Edit test case" : "New test case"}</h3>
+      <h3>{editingId !== null ? `Edit test case ${editingKey}` : "New test case"}</h3>
       <form onSubmit={submitCase}>
         <label>
           Title
@@ -769,6 +827,7 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
         return (
           <div className="card" key={c.id}>
             <h3>
+              {c.case_key && <span className="case-key">{c.case_key}</span>}
               {c.title}
               {result && <span className={`badge ${result.status}`}>{result.status}</span>}
             </h3>
