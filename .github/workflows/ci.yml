@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      db:
+        image: postgres:18
+        env:
+          POSTGRES_USER: caserra
+          POSTGRES_PASSWORD: caserra
+          POSTGRES_DB: caserra
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U caserra"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  # The one-command install: build the real image, start it with its
+  # database, and run the demo automation in the bundled Chromium.
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up --build --detach --wait --wait-timeout 180
+      - name: Demo data and automation work
+        run: |
+          api=http://127.0.0.1:3001
+          curl -fsS $api/health
+          job=$(curl -fsS -X POST $api/api/suites/1/automation-run | jq .automation_run_id)
+          for _ in $(seq 60); do
+            status=$(curl -fsS $api/api/automation-runs/$job | jq -r .status)
+            [ "$status" = in_progress ] || break
+            sleep 1
+          done
+          curl -fsS $api/api/automation-runs/$job | jq .
+          run=$(curl -fsS $api/api/automation-runs/$job | jq .run_id)
+          curl -fsS $api/api/runs/$run | jq -e '.summary.passed == 2 and .summary.failed == 0'
+      - if: failure()
+        run: docker compose logs

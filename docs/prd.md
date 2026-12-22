@@ -303,9 +303,8 @@ core is proven.
   repository (tests plus multi-arch image build) and the published
   GHCR image is pullable by the public, so a Compose file can use it
   without a clone.
-  Today the workflow file still has to be added by the repository owner
-  (the automation integration cannot write workflow files), and the
-  image has not yet been built by a real Docker daemon in CI.
+  Today CI runs the tests against PostgreSQL, builds the image, and starts
+  it with Compose; publishing the image is still to be added.
 - **FR-32 (Required for v0.1).** v0.1 release notes and a public demo
   project a new user can click through without installing anything, or
   an explicit decision to ship v0.1 without a hosted demo.
