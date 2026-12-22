@@ -12,10 +12,13 @@ import {
   type AttachmentRow,
 } from "./uploads.js";
 import {
+  automationScope,
   getAutomationLogTail,
   isAutomationRunning,
   startAutomationRun,
+  taggedCaseIds,
   type AutomationRunRow,
+  type LinkedCase,
 } from "./runner.js";
 import {
   createRunWithSnapshot,
@@ -826,6 +829,43 @@ export function registerRoutes(app: FastifyInstance): void {
   );
 
   // ---- Automation runs ----------------------------------------------------
+
+  /** What an automation run of the suite would execute right now: its
+   *  active cases linked by spec + title, and the spec files that tag
+   *  their case IDs (`@CAS-12`). */
+  const suiteAutomationScope = async (suiteId: number) =>
+    automationScope(
+      await db.all<LinkedCase>(
+        `SELECT id, case_key, automation_spec, automation_title FROM test_cases
+          WHERE suite_id = $1 AND archived_at IS NULL
+          ORDER BY sort_order, id`,
+        [suiteId],
+      ),
+    );
+
+  // GET /api/suites/:id/automation-scope — linked cases and tagged spec
+  // files, so the UI can show what "Run automation" will execute.
+  app.get(
+    "/api/suites/:id/automation-scope",
+    async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+      const suite = await db.get("SELECT * FROM suites WHERE id = $1", [dbId(req.params.id)]);
+      if (!suite) return notFound(reply, "Suite");
+      const { linked, tagged } = await suiteAutomationScope(dbId(req.params.id));
+      return {
+        linked: linked.map((c) => ({
+          test_case_id: c.id,
+          case_key: c.case_key ?? "",
+          automation_spec: c.automation_spec,
+          automation_title: c.automation_title,
+        })),
+        tagged: [...tagged.entries()].map(([file, caseKeys]) => ({
+          file,
+          case_keys: caseKeys,
+        })),
+        tagged_case_keys: taggedCaseIds(tagged),
+      };
+    },
+  );
   // Local Playwright runner (milestone M4). POST starts a run and returns
   // 202 immediately; the runner works in the background and the UI polls
   // GET /api/automation-runs/:id until it is completed or failed. Only
@@ -846,10 +886,10 @@ export function registerRoutes(app: FastifyInstance): void {
           GROUP BY automation_spec, automation_title`,
         [dbId(req.params.id)],
       );
-      if (linked.length === 0) {
+      if (linked.length === 0 && (await suiteAutomationScope(dbId(req.params.id))).tagged.size === 0) {
         return badRequest(
           reply,
-          "No cases in this suite are linked to automation. Link a case to a Playwright spec and title first.",
+          "No cases in this suite are linked to automation or tagged in a Playwright spec. Link a case to a Playwright spec and title, or tag a Playwright test with the case ID (for example @CAS-12).",
         );
       }
       const dup = linked.find((l) => l.n > 1);

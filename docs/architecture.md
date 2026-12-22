@@ -100,7 +100,7 @@ Fastify 5 on Node.js 22+, TypeScript, ESM. Module map:
 | `src/runner.ts` | Automation runner: spawn Playwright, stream log, parse JSON report, map tests to cases, attach log/report/screenshots as evidence |
 | `src/static.ts` | Serves `apps/web/dist` via Fastify's not-found handler; API paths keep JSON 404s; path traversal cannot escape the dist directory; hashed assets get immutable caching |
 | `src/seed.ts` | Idempotent demo seed (project, smoke suite, 4 cases, 1 completed run); skips when data exists |
-| `migrations/*.sql` | Schema, applied once, tracked in `schema_migrations`. `001_init.sql` is the PostgreSQL baseline that replaced seven SQLite migrations |
+| `migrations/*.sql` | Schema, applied once, tracked in `schema_migrations`. `001_init.sql` is the PostgreSQL baseline that replaced seven SQLite migrations; `002_case_tags.sql` adds the job's unknown tag count |
 
 Database access is **asynchronous**, so several requests can be between
 a check and a write at the same time. Rules that depend on a check are

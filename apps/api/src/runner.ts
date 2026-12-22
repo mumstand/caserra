@@ -15,6 +15,13 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Db, type Queries, uniqueViolation } from "./db.js";
 import { snapshotRunCases } from "./runCases.js";
+import {
+  caseIdFromTag,
+  caseIdGrep,
+  caseIdsInText,
+  findTaggedSpecFiles,
+  projectKeyOf,
+} from "./caseTags.js";
 import { MAX_ATTACHMENT_BYTES, storeAttachment } from "./uploads.js";
 
 /**
@@ -25,9 +32,12 @@ import { MAX_ATTACHMENT_BYTES, storeAttachment } from "./uploads.js";
  * POST /api/suites/:id/automation-run creates the run and returns 202
  * immediately, then the Playwright process runs in the background and its
  * JSON report is parsed into results on the matching cases through the
- * same upsert the manual results endpoint uses. Execution is scoped to
- * the suite: only spec files linked from the suite's cases run, filtered
- * to the linked test titles. One run at a time, local
+ * same upsert the manual results endpoint uses. A test reaches a case
+ * through the case's spec + title link or through a case ID tag such as
+ * `@CAS-12` on the test (see caseTags.ts). Execution is scoped to the
+ * suite: only spec files linked from the suite's cases or tagged with
+ * their IDs run, filtered to the linked titles and tagged IDs. One run at
+ * a time, local
  * machine only, no sandboxing — only run specs from the repo you trust.
  */
 
@@ -58,6 +68,11 @@ export type ParsedStatus = "passed" | "failed" | "skipped";
 export interface ParsedTest {
   spec: string;
   title: string;
+  /** Playwright project name ("chromium", ...), "" when the report has none. */
+  project?: string;
+  /** Case IDs the test is tagged with (`@CAS-12` in its title, a
+   *  describe title, or a `{ tag }` annotation), upper-cased. */
+  caseIds?: string[];
   status: ParsedStatus;
   durationMs: number;
   error: string;
@@ -74,6 +89,7 @@ export interface AutomationRunRow {
   missing_count: number;
   unmatched_count: number;
   ambiguous_count: number;
+  unknown_tag_count: number;
   evidence_error: string;
   created_at: string;
   finished_at: string | null;
@@ -91,21 +107,31 @@ interface ReportResult {
 interface ReportSpec {
   title?: string;
   file?: string;
-  tests?: { results?: ReportResult[] }[];
+  /** Tags of the test; the JSON reporter writes them without the "@". */
+  tags?: string[];
+  tests?: { projectName?: string; results?: ReportResult[] }[];
 }
 
 interface ReportSuite {
+  title?: string;
   file?: string;
   specs?: ReportSpec[];
   suites?: ReportSuite[];
 }
 
 /** Walk a Playwright JSON report (suites → specs → tests → results) and
- *  flatten it to one entry per test, using the last attempt's result. */
+ *  flatten it to one entry per test and project, using the last attempt's
+ *  result. Case ID tags are read from the spec's `tags` (Playwright adds
+ *  title tags and describe tags there) and, for older reports, from
+ *  `@CAS-12` tokens in the test and describe titles. */
 export function parsePlaywrightReport(report: unknown): ParsedTest[] {
   const out: ParsedTest[] = [];
   const root = (report ?? {}) as { suites?: ReportSuite[] };
-  const walk = (suite: ReportSuite) => {
+  const walk = (suite: ReportSuite, outerIds: string[]) => {
+    const suiteIds = [...outerIds];
+    for (const id of caseIdsInText(suite.title ?? "")) {
+      if (!suiteIds.includes(id)) suiteIds.push(id);
+    }
     for (const spec of suite.specs ?? []) {
       // Keep the path relative to specs/ so same-named files in
       // different subfolders stay distinguishable (GAP-19). Playwright
@@ -119,6 +145,17 @@ export function parsePlaywrightReport(report: unknown): ParsedTest[] {
           : rawFile.startsWith("/")
             ? basename(rawFile)
             : rawFile.replace(/^\.\//, "");
+      const caseIds = [...suiteIds];
+      const tagIds = [
+        ...(spec.tags ?? []).flatMap((tag) => {
+          const id = typeof tag === "string" ? caseIdFromTag(tag) : null;
+          return id ? [id] : [];
+        }),
+        ...caseIdsInText(spec.title ?? ""),
+      ];
+      for (const id of tagIds) {
+        if (!caseIds.includes(id)) caseIds.push(id);
+      }
       for (const test of spec.tests ?? []) {
         const results = test.results ?? [];
         const result = results[results.length - 1];
@@ -138,6 +175,8 @@ export function parsePlaywrightReport(report: unknown): ParsedTest[] {
         out.push({
           spec: specName,
           title: spec.title ?? "",
+          project: test.projectName ?? "",
+          caseIds,
           status,
           durationMs: result.duration ?? 0,
           error,
@@ -145,70 +184,139 @@ export function parsePlaywrightReport(report: unknown): ParsedTest[] {
         });
       }
     }
-    for (const child of suite.suites ?? []) walk(child);
+    for (const child of suite.suites ?? []) walk(child, suiteIds);
   };
-  for (const suite of root.suites ?? []) walk(suite);
+  for (const suite of root.suites ?? []) walk(suite, []);
   return out;
 }
 
 export interface LinkedCase {
   id: number;
+  /** The case's readable ID, such as "CAS-12"; "" or absent when unknown. */
+  case_key?: string;
   automation_spec: string;
   automation_title: string;
 }
 
 export interface MappedResult {
   testCaseId: number;
-  spec: string;
-  title: string;
   status: ParsedStatus;
   note: string;
+  /** Every report test recorded on this case (usually one). */
+  tests: ParsedTest[];
 }
 
-/** Match report tests to linked cases on (spec, title) exactly. Unmatched
- *  report tests are returned separately (logged, never recorded as
- *  results); linked cases with no matching test are returned as missing
- *  (left untested). Unlinked cases are ignored entirely. */
+/** A test tagged with a case ID of the run's project that is not a case
+ *  of this run (a typo, an archived case, or a case of another suite). */
+export interface UnknownCaseTag {
+  caseId: string;
+  test: ParsedTest;
+}
+
+/** "demo.spec.ts › logs in [firefox]" — how a test is named in notes and logs. */
+export function testLabel(t: ParsedTest): string {
+  return `${t.spec} › ${t.title}${t.project ? ` [${t.project}]` : ""}`;
+}
+
+/**
+ * Match report tests to the run's cases. A test is recorded on:
+ *
+ * - every case whose ID it is tagged with (`@CAS-12`), and
+ * - the case linked to its exact (spec, title), when exactly one case
+ *   links it. Legacy duplicate links (FIND-02) never pick a winner: the
+ *   test is reported ambiguous for that link instead.
+ *
+ * When several tests land on one case (a describe tag, the same tag on
+ * two tests, or one test in several Playwright projects), the case gets
+ * one result: failed if any of them failed, else passed if any passed,
+ * else skipped. A test that reaches no case is unmatched (logged, never
+ * recorded). Tags naming a case ID of the run's project that is not in
+ * the run are returned as unknown; tags of other projects' keys and
+ * non-ID tags such as `@smoke` are ignored. Linked cases that got no
+ * result are returned as missing. Unlinked, untagged cases are ignored.
+ */
 export function mapReportToCases(
   parsed: ParsedTest[],
   cases: LinkedCase[],
+  options: { projectKey?: string } = {},
 ): {
   mapped: MappedResult[];
   unmatched: ParsedTest[];
   missing: LinkedCase[];
   ambiguous: ParsedTest[];
+  unknownTags: UnknownCaseTag[];
 } {
-  const mapped: MappedResult[] = [];
+  const byCaseId = new Map<string, LinkedCase>();
+  for (const c of cases) {
+    if (c.case_key) byCaseId.set(c.case_key.toUpperCase(), c);
+  }
+  // Which tag prefixes count as "ours" when a tag names no case of the run.
+  const ownKeys = new Set(
+    options.projectKey
+      ? [options.projectKey.toUpperCase()]
+      : [...byCaseId.keys()].map(projectKeyOf),
+  );
+  const perCase = new Map<number, ParsedTest[]>();
+  const record = (c: LinkedCase, t: ParsedTest) => {
+    const tests = perCase.get(c.id) ?? [];
+    if (!tests.includes(t)) tests.push(t);
+    perCase.set(c.id, tests);
+  };
   const unmatched: ParsedTest[] = [];
   const ambiguous: ParsedTest[] = [];
-  const matched = new Set<number>();
+  const unknownTags: UnknownCaseTag[] = [];
   for (const t of parsed) {
-    const hits = cases.filter(
-      (x) => x.automation_spec === t.spec && x.automation_title === t.title,
-    );
-    if (hits.length === 0) {
-      unmatched.push(t);
-      continue;
+    let reached = false;
+    for (const id of t.caseIds ?? []) {
+      const c = byCaseId.get(id);
+      if (c) {
+        record(c, t);
+        reached = true;
+      } else if (ownKeys.has(projectKeyOf(id))) {
+        unknownTags.push({ caseId: id, test: t });
+      }
     }
-    // Legacy duplicate links (FIND-02): never pick a winner by order.
-    if (hits.length > 1) {
+    const hits = cases.filter(
+      (x) =>
+        x.automation_spec !== "" &&
+        x.automation_spec === t.spec &&
+        x.automation_title === t.title,
+    );
+    if (hits.length === 1) {
+      record(hits[0], t);
+      reached = true;
+    } else if (hits.length > 1) {
       ambiguous.push(t);
       continue;
     }
-    const c = hits[0];
-    matched.add(c.id);
-    mapped.push({
-      testCaseId: c.id,
-      spec: t.spec,
-      title: t.title,
-      status: t.status,
-      note: t.status === "failed" ? t.error : "",
-    });
+    if (!reached) unmatched.push(t);
+  }
+
+  const mapped: MappedResult[] = [];
+  for (const [testCaseId, tests] of perCase) {
+    const failed = tests.filter((t) => t.status === "failed");
+    const status: ParsedStatus =
+      failed.length > 0
+        ? "failed"
+        : tests.some((t) => t.status === "passed")
+          ? "passed"
+          : "skipped";
+    let note = "";
+    if (failed.length > 0) {
+      note =
+        tests.length === 1
+          ? failed[0].error
+          : failed
+              .map((t) => `${testLabel(t)}: ${t.error || "failed"}`)
+              .join("\n")
+              .slice(0, 500);
+    }
+    mapped.push({ testCaseId, status, note, tests });
   }
   const missing = cases.filter(
-    (c) => c.automation_spec !== "" && c.automation_title !== "" && !matched.has(c.id),
+    (c) => c.automation_spec !== "" && c.automation_title !== "" && !perCase.has(c.id),
   );
-  return { mapped, unmatched, missing, ambiguous };
+  return { mapped, unmatched, missing, ambiguous, unknownTags };
 }
 
 /** Escape a test title for use inside a Playwright --grep regex. */
@@ -217,17 +325,49 @@ export function escapeRegExp(text: string): string {
 }
 
 /**
- * Suite-scoped Playwright arguments: only the spec files linked from the
- * suite's cases, filtered to the linked titles. Titles match as a regex
- * against Playwright's full title, so a linked title that is a substring
- * of another test in the same file can also execute that test; its result
+ * Suite-scoped Playwright arguments: the spec files linked from the
+ * suite's cases plus the files tagged with their case IDs, filtered to
+ * the linked titles and the tagged IDs. Titles match as a regex against
+ * Playwright's full title, so a linked title that is a substring of
+ * another test in a loaded file can also execute that test; its result
  * is then reported unmatched, never recorded on a case.
  */
-export function scopedPlaywrightArgs(linked: LinkedCase[]): string[] {
-  const files = [...new Set(linked.map((c) => c.automation_spec))].sort();
+export function scopedPlaywrightArgs(
+  linked: LinkedCase[],
+  tagged: { files: string[]; caseIds: string[] } = { files: [], caseIds: [] },
+): string[] {
+  const files = [
+    ...new Set([...linked.map((c) => c.automation_spec), ...tagged.files]),
+  ].sort();
   const titles = [...new Set(linked.map((c) => c.automation_title))];
-  const grep = titles.map(escapeRegExp).join("|");
+  const ids = [...new Set(tagged.caseIds.map((id) => id.toUpperCase()))].sort();
+  const grep = [...titles.map(escapeRegExp), ...ids.map(caseIdGrep)].join("|");
   return ["test", ...files.map((f) => `specs/${f}`), "--grep", grep];
+}
+
+/** The specs folder the runner executes from. */
+export function specsDir(): string {
+  return join(automationDir(), "specs");
+}
+
+export interface AutomationScope {
+  /** Cases linked by spec + title. */
+  linked: LinkedCase[];
+  /** Spec file -> this suite's case IDs tagged in it (text scan). */
+  tagged: Map<string, string[]>;
+}
+
+/** What an automation run of these cases would execute: the linked
+ *  cases and the spec files that mention their IDs as `@CAS-12` tags. */
+export function automationScope(cases: LinkedCase[], dir = specsDir()): AutomationScope {
+  const linked = cases.filter((c) => c.automation_spec !== "" && c.automation_title !== "");
+  const ids = cases.flatMap((c) => (c.case_key ? [c.case_key] : []));
+  return { linked, tagged: findTaggedSpecFiles(dir, ids) };
+}
+
+/** Distinct case IDs across a tagged-files map, sorted. */
+export function taggedCaseIds(tagged: Map<string, string[]>): string[] {
+  return [...new Set([...tagged.values()].flat())].sort();
 }
 
 /** Best-effort scan of the Playwright test-results output for PNG files
@@ -364,6 +504,7 @@ export interface JobOutcome {
   missing: number;
   unmatched: number;
   ambiguous: number;
+  unknownTags: number;
   evidenceError: string;
 }
 
@@ -382,8 +523,8 @@ async function markAutomationFinished(
     await tx.run(
       `UPDATE automation_runs SET status = $1, error = $2, finished_at = now(),
          mapped_count = $3, missing_count = $4, unmatched_count = $5,
-         ambiguous_count = $6, evidence_error = $7
-       WHERE id = $8`,
+         ambiguous_count = $6, unknown_tag_count = $7, evidence_error = $8
+       WHERE id = $9`,
       [
         status,
         error,
@@ -391,6 +532,7 @@ async function markAutomationFinished(
         outcome?.missing ?? 0,
         outcome?.unmatched ?? 0,
         outcome?.ambiguous ?? 0,
+        outcome?.unknownTags ?? 0,
         outcome?.evidenceError ?? "",
         automationRunId,
       ],
@@ -469,12 +611,24 @@ export async function finishRun(
     // case edited or archived while Playwright ran is still matched the
     // way it was linked when the run started.
     const linked = await db.all<LinkedCase>(
-      `SELECT test_case_id AS id, automation_spec, automation_title FROM run_cases
+      `SELECT test_case_id AS id, case_key, automation_spec, automation_title FROM run_cases
         WHERE run_id = $1
         ORDER BY sort_order, id`,
       [runId],
     );
-    const { mapped, unmatched, missing, ambiguous } = mapReportToCases(parsed, linked);
+    const project = await db.get<{ key: string | null }>(
+      `SELECT p.key FROM runs r
+         JOIN suites s ON s.id = r.suite_id
+         JOIN projects p ON p.id = s.project_id
+        WHERE r.id = $1`,
+      [runId],
+    );
+    const { mapped, unmatched, missing, ambiguous, unknownTags } = mapReportToCases(
+      parsed,
+      linked,
+      { projectKey: project?.key ?? undefined },
+    );
+    const unknownIds = new Set(unknownTags.map((u) => u.caseId));
 
     const resultIds = new Map<number, number>();
     for (const m of mapped) {
@@ -493,7 +647,13 @@ export async function finishRun(
       (ambiguous.length > 0
         ? `, ${ambiguous.length} ambiguous test(s) skipped because multiple cases link them`
         : "") +
+      (unknownIds.size > 0
+        ? `, ${unknownIds.size} tagged case ID(s) not in this run (${[...unknownIds].join(", ")})`
+        : "") +
       `.`;
+    const unknownLines = unknownTags.map(
+      (u) => `[Caserra] @${u.caseId} on ${testLabel(u.test)} is not a case in this run; not recorded.`,
+    );
     // The mapping summary always lands in the job log, even when no case
     // matched and there is no result to attach evidence to (ARCH-05).
     // finishRun creates the log directory itself rather than relying on
@@ -502,7 +662,10 @@ export async function finishRun(
     const evidenceErrors: string[] = [];
     try {
       mkdirSync(automationLogsDir(), { recursive: true });
-      appendFileSync(automationLogPath(automationRunId), `\n${summaryLine}\n`);
+      appendFileSync(
+        automationLogPath(automationRunId),
+        `\n${[...unknownLines, summaryLine].join("\n")}\n`,
+      );
     } catch (err) {
       evidenceErrors.push(`job log: ${(err as Error).message}`);
     }
@@ -552,23 +715,23 @@ export async function finishRun(
     }
 
     const testResultsDir = join(jobArtifactsDir(automationRunId), "output");
-    for (const t of parsed) {
-      if (t.status !== "failed") continue;
-      const m = mapped.find((x) => x.spec === t.spec && x.title === t.title);
-      if (!m) continue;
+    for (const m of mapped) {
       const resultId = resultIds.get(m.testCaseId);
       if (resultId === undefined) continue;
-      const paths =
-        t.screenshotPaths.length > 0
-          ? t.screenshotPaths
-          : findScreenshots(testResultsDir, t.spec, t.title);
-      for (const p of paths) {
-        try {
-          const data = readFileSync(p);
-          if (data.length > MAX_ATTACHMENT_BYTES) continue;
-          await storeEvidence(resultId, basename(p), "image/png", data);
-        } catch {
-          // A missing or unreadable screenshot must not fail the run.
+      for (const t of m.tests) {
+        if (t.status !== "failed") continue;
+        const paths =
+          t.screenshotPaths.length > 0
+            ? t.screenshotPaths
+            : findScreenshots(testResultsDir, t.spec, t.title);
+        for (const p of paths) {
+          try {
+            const data = readFileSync(p);
+            if (data.length > MAX_ATTACHMENT_BYTES) continue;
+            await storeEvidence(resultId, basename(p), "image/png", data);
+          } catch {
+            // A missing or unreadable screenshot must not fail the run.
+          }
         }
       }
     }
@@ -578,6 +741,7 @@ export async function finishRun(
       missing: missing.length,
       unmatched: unmatched.length,
       ambiguous: ambiguous.length,
+      unknownTags: unknownIds.size,
       evidenceError: evidenceErrors.join("; "),
     });
   } catch (err) {
@@ -606,9 +770,10 @@ export async function startAutomationRun(
   // Run, snapshot, and job in one transaction: no orphan run or job.
   let runIdNum = 0;
   let automationRunIdNum = 0;
-  // Scope execution to this suite's linked specs and titles, taken from
-  // the run snapshot so mid-run edits cannot change what executes.
-  let linked: LinkedCase[] = [];
+  // Scope execution to this suite's linked specs and titles and the spec
+  // files tagged with its case IDs, taken from the run snapshot so mid-run
+  // edits cannot change what executes.
+  let snapshot: LinkedCase[] = [];
   try {
     await db.tx(async (tx) => {
       const run = await tx.get<{ id: number }>(
@@ -623,9 +788,9 @@ export async function startAutomationRun(
         [suiteId, runIdNum],
       );
       automationRunIdNum = job!.id;
-      linked = await tx.all<LinkedCase>(
-        `SELECT test_case_id AS id, automation_spec, automation_title FROM run_cases
-          WHERE run_id = $1 AND automation_spec != '' AND automation_title != ''
+      snapshot = await tx.all<LinkedCase>(
+        `SELECT test_case_id AS id, case_key, automation_spec, automation_title FROM run_cases
+          WHERE run_id = $1
           ORDER BY sort_order, id`,
         [runIdNum],
       );
@@ -668,16 +833,19 @@ export async function startAutomationRun(
     return { automationRunId: automationRunIdNum, runId: runIdNum };
   }
 
-  if (linked.length === 0) {
+  const { linked, tagged } = automationScope(snapshot);
+  if (linked.length === 0 && tagged.size === 0) {
     await finishFailed(
       db,
       automationRunIdNum,
       runIdNum,
-      "No cases in this suite are linked to automation, so there is nothing to run.",
+      "No cases in this suite are linked to automation or tagged in a Playwright spec (for example @CAS-12), so there is nothing to run.",
     );
     return { automationRunId: automationRunIdNum, runId: runIdNum };
   }
   const specFiles = [...new Set(linked.map((c) => c.automation_spec))];
+  const taggedFiles = [...tagged.keys()];
+  const taggedIds = taggedCaseIds(tagged);
   const missingFiles = specFiles.filter(
     (f) => !existsSync(join(automationDir(), "specs", f)),
   );
@@ -690,15 +858,25 @@ export async function startAutomationRun(
     );
     return { automationRunId: automationRunIdNum, runId: runIdNum };
   }
+  const scopeParts: string[] = [];
+  if (linked.length > 0) {
+    scopeParts.push(`${linked.length} linked case(s) in ${specFiles.join(", ")}`);
+  }
+  if (taggedIds.length > 0) {
+    scopeParts.push(
+      `${taggedIds.length} tagged case ID(s) (${taggedIds.join(", ")}) in ${taggedFiles.join(", ")}`,
+    );
+  }
   writeFileSync(
     automationLogPath(automationRunIdNum),
-    `[Caserra] scoped to suite ${suiteId}: ${linked.length} linked case(s) in ${specFiles.join(", ")}\n`,
+    `[Caserra] scoped to suite ${suiteId}: ${scopeParts.join("; ")}\n`,
   );
 
   const timeoutMs = Number(process.env.CASERRA_AUTOMATION_TIMEOUT_MS ?? 10 * 60 * 1000);
   // Specs get the API's environment, except the database password.
   const { CASERRA_DATABASE_URL: _databaseUrl, ...env } = process.env;
-  const child = spawn(bin, scopedPlaywrightArgs(linked), {
+  const args = scopedPlaywrightArgs(linked, { files: taggedFiles, caseIds: taggedIds });
+  const child = spawn(bin, args, {
     cwd: automationDir(),
     env: { ...env, CASERRA_JOB_DIR: jobArtifactsDir(automationRunIdNum) },
     stdio: ["ignore", "pipe", "pipe"],

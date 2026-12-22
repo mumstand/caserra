@@ -272,6 +272,15 @@ core is proven.
   Playwright's `--grep` regex over full titles, so a linked title that
   is a substring of another test in the same file can also execute that
   test; its result is reported unmatched, never recorded on a case.
+- **FR-24a (Shipped).** A Playwright test can reach a case through a
+  case ID tag (`@CAS-12` in the title, a describe title, or the `tag`
+  option) instead of, or as well as, the spec + title link. A test with
+  several case ID tags records on each case; several tests on one case
+  combine into one result (any failure fails it). Tags with the suite's
+  project key that name no case of the run record nothing and are
+  counted and logged (`unknown_tag_count`); other projects' keys and
+  non-ID tags are ignored. Spec files that tag the suite's case IDs are
+  added to the run's scope by a text scan.
 - **FR-25 (Proposed).** Import results from an external CI Playwright run
   for teams whose automation cannot run locally. Local execution stays
   the primary path.
