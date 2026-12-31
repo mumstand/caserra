@@ -4,6 +4,7 @@ import {
   formatFileSize,
   type Attachment,
   type AutomationRunDetail,
+  type AutomationScope,
   type Priority,
   type Project,
   type ResultStatus,
@@ -278,7 +279,11 @@ function SuiteView({
   const [automation, setAutomation] = useState<AutomationRunDetail | null>(null);
   const [automationBusy, setAutomationBusy] = useState(false);
 
+  const [scope, setScope] = useState<AutomationScope | null>(null);
+
   const linkedCases = cases.filter((c) => c.automation_spec && c.automation_title);
+  const taggedKeys = scope?.tagged_case_keys ?? [];
+  const canRunAutomation = linkedCases.length > 0 || taggedKeys.length > 0;
 
   const load = useCallback(
     () =>
@@ -286,6 +291,7 @@ function SuiteView({
         setCases(await api.listCases(suiteId));
         setRuns(await api.listRuns(suiteId));
         setSuites(await api.listSuites(projectId));
+        setScope(await api.getAutomationScope(suiteId));
       }),
     [run, suiteId, projectId],
   );
@@ -424,6 +430,7 @@ function SuiteView({
         missing_count: 0,
         unmatched_count: 0,
         ambiguous_count: 0,
+        unknown_tag_count: 0,
         evidence_error: "",
         created_at: new Date().toISOString(),
         finished_at: null,
@@ -612,20 +619,34 @@ function SuiteView({
         <button
           type="button"
           onClick={runAutomation}
-          disabled={linkedCases.length === 0 || automationBusy}
+          disabled={!canRunAutomation || automationBusy}
         >
           {automationBusy ? "Automation running…" : "Run automation"}
         </button>
       </div>
-      {linkedCases.length === 0 ? (
+      {!canRunAutomation ? (
         <p className="muted">
-          Link a test case to a Playwright spec and title to enable automation runs.
+          Link a test case to a Playwright spec and title, or tag a Playwright test with
+          the case ID (for example @{cases[0]?.case_key || "CAS-12"}), to enable
+          automation runs.
         </p>
       ) : (
-        <p className="muted">
-          Runs only the {linkedCases.length} linked test(s) in this suite:{" "}
-          {linkedCases.map((c) => `${c.automation_spec} — ${c.automation_title}`).join("; ")}
-        </p>
+        <>
+          {linkedCases.length > 0 && (
+            <p className="muted">
+              Runs the {linkedCases.length} linked test(s) in this suite:{" "}
+              {linkedCases.map((c) => `${c.automation_spec} — ${c.automation_title}`).join("; ")}
+            </p>
+          )}
+          {taggedKeys.length > 0 && (
+            <p className="muted">
+              Runs the tests tagged with {taggedKeys.length} case ID(s) of this suite:{" "}
+              {scope?.tagged
+                .map((t) => `${t.file} (${t.case_keys.map((k) => `@${k}`).join(", ")})`)
+                .join("; ")}
+            </p>
+          )}
+        </>
       )}
       {runs.length === 0 && <p className="muted">No runs yet.</p>}
       {runs.map((r) => (
@@ -800,10 +821,16 @@ function RunView({ runId, onBack }: { runId: number; onBack: () => void }) {
         detail.automation.status === "completed" &&
         detail.automation.mapped_count === 0 && (
           <div className="error">
-            No linked case matched a Playwright test ({detail.automation.unmatched_count}{" "}
+            No case matched a Playwright test by link or tag ({detail.automation.unmatched_count}{" "}
             unmatched, {detail.automation.missing_count} missing). Cases stay untested.
           </div>
         )}
+      {detail.automation && detail.automation.unknown_tag_count > 0 && (
+        <div className="error">
+          {detail.automation.unknown_tag_count} tagged case ID(s) are not cases in this run,
+          so their tests were not recorded. The run log names them.
+        </div>
+      )}
       <div className="summary">
         <span>Total: {summary.total}</span>
         <span>Passed: {summary.passed}</span>

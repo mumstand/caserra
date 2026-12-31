@@ -351,4 +351,6 @@ export the suites and runs you need as CSV or JSON
   that name to `CASERRA_ALLOWED_HOSTS` (and, for a separate UI origin,
   to `CASERRA_ALLOWED_ORIGINS`).
 - **Run automation is disabled.** No case in the suite is linked to a
-  Playwright spec and title yet. See [Automation](automation.md).
+  Playwright spec and title yet, and no spec under
+  `apps/automation/specs/` is tagged with one of the suite's case IDs
+  (for example `@CAS-12`). See [Automation](automation.md).

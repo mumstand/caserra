@@ -254,11 +254,14 @@ automation run until its status is `completed` or `failed`:
 curl -s $BASE/api/automation-runs/1 | jq '{status, error, log_tail}'
 ```
 
-Execution is scoped to the suite's linked spec files and titles; a
-suite with no linked cases returns HTTP 400, and duplicate links return
-HTTP 409. The response includes the last 50 log lines as `log_tail`,
-plus job-level `mapped_count`, `missing_count`, `unmatched_count`,
-`ambiguous_count`, and `evidence_error`. `GET /api/runs/:id` embeds the
+Execution is scoped to the suite's linked spec files and titles and to
+the spec files that tag the suite's case IDs (for example `@CAS-12`); a
+suite with no linked case and no tagged spec returns HTTP 400, and
+duplicate links return HTTP 409. The response includes the last 50 log
+lines as `log_tail`, plus job-level `mapped_count` (cases that got a
+result), `missing_count`, `unmatched_count`, `ambiguous_count`,
+`unknown_tag_count` (tagged case IDs of the suite's project that are not
+in the run), and `evidence_error`. `GET /api/runs/:id` embeds the
 owning job as `automation`, and `GET /api/runs/:id/attachments` returns
 all evidence metadata for the run in one request. When it
 completes, read the results like any other run:
@@ -266,7 +269,16 @@ completes, read the results like any other run:
 starting a second returns HTTP 409 with
 `{"error":"An automation run is already in progress"}`.
 `GET /api/suites/:id/automation-runs` lists a suite's automation runs,
-newest first. [Automation](automation.md) covers linking cases, what
+newest first. `GET /api/suites/:id/automation-scope` shows what a run
+would execute right now:
+
+```sh
+curl -s $BASE/api/suites/1/automation-scope | jq .
+# {"linked":[{"test_case_id":1,"case_key":"CAS-1","automation_spec":"demo.spec.ts",...}],
+#  "tagged":[{"file":"checkout.spec.ts","case_keys":["CAS-3"]}],
+#  "tagged_case_keys":["CAS-3"]}
+```
+ [Automation](automation.md) covers linking cases, what
 gets recorded, and troubleshooting.
 
 ## Endpoint reference
@@ -290,6 +302,7 @@ gets recorded, and troubleshooting.
 | POST | `/api/runs/:id/results` | Record or update a result (upsert; `test_case_id` or `case_key`) |
 | POST | `/api/suites/:id/automation-run` | Start a local Playwright run (202; 409 if one is running) |
 | GET | `/api/suites/:id/automation-runs` | Automation runs of a suite, newest first |
+| GET | `/api/suites/:id/automation-scope` | Linked cases and spec files tagged with the suite's case IDs |
 | GET | `/api/automation-runs/:id` | One automation run with `log_tail` and mapping counts |
 | GET | `/api/runs/:id/attachments` | All evidence metadata for a run (batch) |
 | GET / POST | `/api/results/:resultId/attachments` | Evidence of one result / upload one file (max 10 MiB) |

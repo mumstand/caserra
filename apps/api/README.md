@@ -133,3 +133,5 @@ created), `results`, `attachments` (evidence metadata) and
 Migrations run once, on start, in one transaction, and are tracked in
 `schema_migrations`. `001_init.sql` is the PostgreSQL baseline; the
 SQLite migrations that came before it are in the git history.
+`002_case_tags.sql` adds `automation_runs.unknown_tag_count` for
+Playwright case ID tags (see [Automation](../../docs/automation.md)).

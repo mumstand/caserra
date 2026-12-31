@@ -107,6 +107,8 @@ export interface AutomationRun {
   missing_count: number;
   unmatched_count: number;
   ambiguous_count: number;
+  /** Tagged case IDs of the run's project that are not in the run. */
+  unknown_tag_count: number;
   evidence_error: string;
   created_at: string;
   finished_at: string | null;
@@ -114,6 +116,19 @@ export interface AutomationRun {
 
 export interface AutomationRunDetail extends AutomationRun {
   log_tail: string;
+}
+
+/** What "Run automation" executes for a suite: linked cases and the spec
+ *  files that tag the suite's case IDs (for example @CAS-12). */
+export interface AutomationScope {
+  linked: {
+    test_case_id: number;
+    case_key: string;
+    automation_spec: string;
+    automation_title: string;
+  }[];
+  tagged: { file: string; case_keys: string[] }[];
+  tagged_case_keys: string[];
 }
 
 /** A run's own copy of a test case, taken when the run started. Editing
@@ -226,6 +241,8 @@ export const api = {
       `/api/suites/${suiteId}/automation-run`,
       { method: "POST" },
     ),
+  getAutomationScope: (suiteId: number) =>
+    request<AutomationScope>(`/api/suites/${suiteId}/automation-scope`),
   listAutomationRuns: (suiteId: number) =>
     request<AutomationRun[]>(`/api/suites/${suiteId}/automation-runs`),
   getAutomationRun: (id: number) =>

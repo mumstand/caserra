@@ -15,9 +15,26 @@ describe("openDb", () => {
     expect(await again.all("SELECT name, key FROM projects")).toEqual([
       { name: "Kept", key: "KPT" },
     ]);
-    expect(await again.all("SELECT name FROM schema_migrations")).toEqual([
+    expect(await again.all("SELECT name FROM schema_migrations ORDER BY name")).toEqual([
       { name: "001_init.sql" },
+      { name: "002_case_tags.sql" },
     ]);
+  });
+
+  it("brings a database that has only 001_init.sql up to date", async () => {
+    const db = await openDb();
+    // A database created before migration 002 existed.
+    await db.run("ALTER TABLE automation_runs DROP COLUMN unknown_tag_count");
+    await db.run("DELETE FROM schema_migrations WHERE name = '002_case_tags.sql'");
+    await closeDb();
+
+    const again = await openDb();
+    expect(
+      await again.all(
+        `SELECT column_name FROM information_schema.columns
+          WHERE table_name = 'automation_runs' AND column_name = 'unknown_tag_count'`,
+      ),
+    ).toEqual([{ column_name: "unknown_tag_count" }]);
   });
 
   it("fails with an address and a next step, without the password", async () => {

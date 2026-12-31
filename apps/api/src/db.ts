@@ -10,7 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
  * $2, ... placeholders.
  */
 
-const MIGRATIONS = ["001_init.sql"];
+const MIGRATIONS = ["001_init.sql", "002_case_tags.sql"];
 
 /** The database `docker compose up -d db` starts (see compose.yaml). */
 const DEFAULT_DATABASE_URL = "postgres://caserra:caserra@127.0.0.1:55432/caserra";
